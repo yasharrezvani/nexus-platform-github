@@ -1,12 +1,20 @@
-# GitLab CI/CD for Nexus Platform.
-# Pipeline: validate Helm -> unit/build tests -> build & push images -> deploy staging/production.
+# GitLab CI/CD for Nexus Platform — local build, local import, local deploy.
 #
-# Required CI/CD variables (configure in GitLab, never commit):
-#   KUBE_CONFIG            File variable with a kubeconfig for the target cluster
-#   STAGING_BASE_DOMAIN    e.g. staging.example.com
-#   PRODUCTION_BASE_DOMAIN e.g. example.com
-#   IMAGE_PULL_SECRET      optional docker-registry secret name in the nexus namespace
-#   OBSERVABILITY_CREDENTIALS optional Grafana credentials file contents for deploy:observability
+# All jobs run on a self-hosted GitLab Runner installed on node-1 with the
+# `shell` executor and tag `nexus-local`. No GitLab Container Registry and no
+# Docker-in-Docker are required: the runner builds images with the host Docker
+# daemon, imports them into K3s containerd, and deploys with Helm.
+#
+# Runner host prerequisites:
+#   - docker, k3s, kubectl, helm, bash, curl, jq, openssl, git
+#   - permission to use Docker and K3s containerd (run the runner as root, or
+#     give the runner user Docker access and passwordless sudo for the scripts)
+#   - /etc/rancher/k3s/k3s.yaml readable
+#   - /root/nexus-runtime/runtime.env with BASE_DOMAIN (created by deploy setup)
+#
+# Optional CI/CD variables:
+#   IMPORT_HOSTS   SSH target(s) for extra nodes, e.g. "root@node-2"
+#   REPLICAS       replicas per stateless service (default 2)
 
 stages:
   - validate
@@ -16,20 +24,17 @@ stages:
 
 default:
   interruptible: true
+  tags:
+    - nexus-local
 
 variables:
   TAG: $CI_COMMIT_SHORT_SHA
-  HELM_VERSION: "3.16.4"
-  KUBECTL_VERSION: "1.37.4"
 
 # ---------------------------------------------------------------------------
 # Validate
 # ---------------------------------------------------------------------------
 validate:helm:
   stage: validate
-  image:
-    name: alpine/helm:3.16.4
-    entrypoint: [""]
   script:
     - helm lint helm/nexus-platform
     - helm lint helm/nexus-platform -f helm/nexus-platform/values-production.yaml
@@ -37,56 +42,57 @@ validate:helm:
       helm template nexus-platform helm/nexus-platform
       --namespace nexus
       --set ingress.host=nexus.example.com
-      --set global.imageRegistry=registry.example.com/nexus
+      --set global.imageRegistry=nexus
       --set frontend.image.tag=ci
       --set orderApi.image.tag=ci
       --set inventoryApi.image.tag=ci
       --set notificationWorker.image.tag=ci
-      > /tmp/rendered.yaml
-    - grep -q 'kind: Deployment' /tmp/rendered.yaml
-    - grep -q 'kind: NetworkPolicy' /tmp/rendered.yaml
+      > /tmp/nexus-rendered.yaml
+    - grep -q 'kind: Deployment' /tmp/nexus-rendered.yaml
+    - grep -q 'kind: NetworkPolicy' /tmp/nexus-rendered.yaml
   rules:
     - if: $CI_PIPELINE_SOURCE == "merge_request_event"
     - if: $CI_COMMIT_BRANCH
 
 # ---------------------------------------------------------------------------
-# Test
+# Test (local Docker containers; no external services needed)
+# `--network host` keeps package-registry DNS working on this host.
 # ---------------------------------------------------------------------------
 test:order-api:
   stage: test
-  image: node:22-alpine
-  cache:
-    key: order-api-$CI_COMMIT_REF_SLUG
-    paths:
-      - applications/order-api/node_modules/
   script:
-    - cd applications/order-api
-    - npm ci --no-audit --no-fund
-    - npm test
-    - npm run build
+    - >
+      docker run --rm --network host
+      -v "$CI_PROJECT_DIR":/src
+      -w /src/applications/order-api
+      node:22-alpine
+      sh -c 'npm ci --no-audit --no-fund && npm test && npm run build'
   rules:
     - if: $CI_PIPELINE_SOURCE == "merge_request_event"
     - if: $CI_COMMIT_BRANCH
 
 test:notification-worker:
   stage: test
-  image: node:22-alpine
   script:
-    - cd applications/notification-worker
-    - npm ci --no-audit --no-fund
-    - npm run build
+    - >
+      docker run --rm --network host
+      -v "$CI_PROJECT_DIR":/src
+      -w /src/applications/notification-worker
+      node:22-alpine
+      sh -c 'npm ci --no-audit --no-fund && npm run build'
   rules:
     - if: $CI_PIPELINE_SOURCE == "merge_request_event"
     - if: $CI_COMMIT_BRANCH
 
 test:frontend:
   stage: test
-  image: node:22-alpine
   script:
-    - cd applications/frontend
-    - npm ci --no-audit --no-fund
-    - npm run typecheck
-    - npm run build
+    - >
+      docker run --rm --network host
+      -v "$CI_PROJECT_DIR":/src
+      -w /src/applications/frontend
+      node:22-alpine
+      sh -c 'npm ci --no-audit --no-fund && npm run typecheck && npm run build'
   artifacts:
     expire_in: 3 days
     paths:
@@ -97,140 +103,72 @@ test:frontend:
 
 test:inventory-api:
   stage: test
-  image: mcr.microsoft.com/dotnet/sdk:8.0
   script:
-    - cd applications/inventory-api
-    - dotnet restore InventoryApi.csproj
-    - dotnet build InventoryApi.csproj -c Release --no-restore
+    - >
+      docker run --rm --network host
+      -v "$CI_PROJECT_DIR":/src
+      -w /src/applications/inventory-api
+      mcr.microsoft.com/dotnet/sdk:8.0
+      sh -c 'dotnet restore InventoryApi.csproj && dotnet build InventoryApi.csproj -c Release --no-restore'
   rules:
     - if: $CI_PIPELINE_SOURCE == "merge_request_event"
     - if: $CI_COMMIT_BRANCH
 
 # ---------------------------------------------------------------------------
-# Build and publish container images
+# Build locally and import into K3s containerd
 # ---------------------------------------------------------------------------
 build:images:
   stage: build
-  image: docker:27.5.1-cli
-  services:
-    - name: docker:27.5.1-dind
-      alias: docker
-  variables:
-    DOCKER_TLS_CERTDIR: "/certs"
-    DOCKER_HOST: tcp://docker:2376
-    DOCKER_TLS_VERIFY: "1"
-    DOCKER_CERT_PATH: "/certs/client"
-  before_script:
-    - echo "$CI_REGISTRY_PASSWORD" | docker login -u "$CI_REGISTRY_USER" --password-stdin "$CI_REGISTRY"
   script:
     - |
       set -e
-      for component in frontend order-api inventory-api notification-worker; do
-        image="${CI_REGISTRY_IMAGE}/${component}:${TAG}"
-        echo "==> Building ${image}"
-        docker build --pull -t "${image}" "applications/${component}"
-        docker push "${image}"
-        if [ "$CI_COMMIT_BRANCH" = "$CI_DEFAULT_BRANCH" ]; then
-          docker tag "${image}" "${CI_REGISTRY_IMAGE}/${component}:latest"
-          docker push "${CI_REGISTRY_IMAGE}/${component}:latest"
-        fi
-      done
+      export TAG="${CI_COMMIT_SHORT_SHA}"
+      scripts/build-images.sh
+      if [ "$(id -u)" -eq 0 ]; then
+        scripts/import-images.sh
+      else
+        sudo -n env TAG="$TAG" IMPORT_HOSTS="${IMPORT_HOSTS:-}" scripts/import-images.sh
+      fi
   rules:
     - if: $CI_COMMIT_TAG
     - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
 
 # ---------------------------------------------------------------------------
-# Deploy templates
+# Deploy locally with Helm
 # ---------------------------------------------------------------------------
-.deploy:app:
+deploy:production:
   stage: deploy
-  image:
-    name: alpine/helm:${HELM_VERSION}
-    entrypoint: [""]
-  before_script:
-    - apk add --no-cache curl bash
-    - curl -fsSL "https://dl.k8s.io/release/v${KUBECTL_VERSION}/bin/linux/amd64/kubectl" -o /usr/local/bin/kubectl
-    - chmod +x /usr/local/bin/kubectl
-    - test -n "$KUBE_CONFIG" || (echo "KUBE_CONFIG CI variable is required" >&2; exit 1)
-    - export KUBECONFIG="$KUBE_CONFIG"
+  needs: ["build:images"]
+  resource_group: nexus-deploy
+  interruptible: false
+  environment:
+    name: production
   script:
     - |
       set -e
-      EXTRA_ARGS=""
-      if [ -n "${IMAGE_PULL_SECRET:-}" ]; then
-        EXTRA_ARGS="--set global.imagePullSecrets[0].name=${IMAGE_PULL_SECRET}"
+      export TAG="${CI_COMMIT_SHORT_SHA}"
+      if [ "$(id -u)" -eq 0 ]; then
+        REPLICAS="${REPLICAS:-2}" scripts/deploy-app.sh
+      else
+        sudo -n env TAG="$TAG" REPLICAS="${REPLICAS:-2}" scripts/deploy-app.sh
       fi
-      kubectl create namespace "${DEPLOY_NAMESPACE}" --dry-run=client -o yaml | kubectl apply -f -
-      helm upgrade --install nexus-platform helm/nexus-platform \
-        --namespace "${DEPLOY_NAMESPACE}" \
-        --wait --timeout 10m \
-        --set ingress.host="nexus.${DEPLOY_BASE_DOMAIN}" \
-        --set global.imageRegistry="${CI_REGISTRY_IMAGE}" \
-        --set global.imagePullPolicy=Always \
-        --set frontend.image.tag="${TAG}" \
-        --set orderApi.image.tag="${TAG}" \
-        --set inventoryApi.image.tag="${TAG}" \
-        --set notificationWorker.image.tag="${TAG}" \
-        ${EXTRA_ARGS}
-      kubectl -n "${DEPLOY_NAMESPACE}" rollout status deployment/frontend --timeout=180s
-      kubectl -n "${DEPLOY_NAMESPACE}" rollout status deployment/order-api --timeout=180s
-      kubectl -n "${DEPLOY_NAMESPACE}" rollout status deployment/inventory-api --timeout=240s
-      kubectl -n "${DEPLOY_NAMESPACE}" rollout status deployment/notification-worker --timeout=180s
-
-deploy:staging:
-  extends: .deploy:app
-  stage: deploy
-  needs: ["build:images"]
-  environment:
-    name: staging
-    url: http://nexus.$STAGING_BASE_DOMAIN
-  variables:
-    DEPLOY_NAMESPACE: nexus-staging
-    DEPLOY_BASE_DOMAIN: $STAGING_BASE_DOMAIN
-    TAG: $CI_COMMIT_SHORT_SHA
   rules:
     - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
       when: manual
       allow_failure: false
 
-deploy:production:
-  extends: .deploy:app
-  stage: deploy
-  needs: ["build:images"]
-  environment:
-    name: production
-    url: http://nexus.$PRODUCTION_BASE_DOMAIN
-  variables:
-    DEPLOY_NAMESPACE: nexus
-    DEPLOY_BASE_DOMAIN: $PRODUCTION_BASE_DOMAIN
-    TAG: $CI_COMMIT_SHORT_SHA
-  rules:
-    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
-      when: manual
-      allow_failure: false
-
-# Observability stack is deployed separately because it carries cluster-scoped CRDs
-# and runtime dashboard credentials. Run scripts/deploy-observability.sh from a
-# trusted admin runner or manually; CI keeps application delivery isolated.
 deploy:observability:
   stage: deploy
-  image: alpine:3.21
-  variables:
-    BASE_DOMAIN: $PRODUCTION_BASE_DOMAIN
-  before_script:
-    - apk add --no-cache bash curl git jq
-    - curl -fsSL "https://dl.k8s.io/release/v${KUBECTL_VERSION}/bin/linux/amd64/kubectl" -o /usr/local/bin/kubectl
-    - chmod +x /usr/local/bin/kubectl
-    - test -n "$KUBE_CONFIG" || (echo "KUBE_CONFIG CI variable is required" >&2; exit 1)
-    - export KUBECONFIG="$KUBE_CONFIG"
+  resource_group: nexus-deploy
+  interruptible: false
   script:
-    - apk add --no-cache apache2-utils openssl
-    - curl -fsSL "https://get.helm.sh/helm-v${HELM_VERSION}-linux-amd64.tar.gz" | tar -xz -C /tmp
-    - mv /tmp/linux-amd64/helm /usr/local/bin/helm
-    - export RUNTIME_DIR="${CI_PROJECT_DIR}/.runtime"
-    - mkdir -p "$RUNTIME_DIR"
-    - if [ -n "${OBSERVABILITY_CREDENTIALS:-}" ]; then echo "$OBSERVABILITY_CREDENTIALS" > "$RUNTIME_DIR/credentials.txt"; chmod 600 "$RUNTIME_DIR/credentials.txt"; fi
-    - scripts/deploy-observability.sh
+    - |
+      set -e
+      if [ "$(id -u)" -eq 0 ]; then
+        scripts/deploy-observability.sh
+      else
+        sudo -n scripts/deploy-observability.sh
+      fi
   rules:
     - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
       when: manual

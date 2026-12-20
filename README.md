@@ -117,7 +117,7 @@ Stateful pods bound to local-path PVCs stay on `node-1`. When the provider firew
 | Data stores | PostgreSQL 16, Valkey 8 | StatefulSets with PVCs, probes, password auth for Valkey |
 | Ingress | K3s Traefik | Host-based routing, `<public-ip>.nip.io` works without real DNS |
 | Packaging | Helm 3.16+ | Reusable chart, production values, HPA/PDB/NetworkPolicy templates |
-| CI/CD | GitLab CI (`.gitlab-ci.yml`) | Validate → test → build/push → manual staging/production/observability deploy |
+| CI/CD | GitLab CI (`.gitlab-ci.yml`) | Self-hosted local runner: validate → test → local Docker build → K3s import → manual local Helm deploy |
 | Metrics | kube-prometheus-stack (Prometheus Operator, Alertmanager, Grafana, node-exporter, kube-state-metrics) | ServiceMonitors, custom PrometheusRule alert set, Grafana operations dashboard |
 | Traces | OpenTelemetry Collector, Jaeger 1.62, Tempo 2.6.1 | Fan-out to Jaeger (live, in-memory) and Tempo (durable local PVC) |
 | Logs | Elasticsearch/Kibana 8.17.3, Fluent Bit 3.2.3 | CRI log tailing, Kubernetes metadata enrichment, daily `nexus-logs-YYYY.MM.DD` indices |
@@ -253,7 +253,7 @@ sudo scripts/build-images.sh          # builds nexus/{frontend,order-api,invento
 sudo scripts/import-images.sh         # imports into K3s containerd namespace k8s.io
 ```
 
-For a registry workflow, set `REGISTRY_PREFIX=registry.example.com/nexus PUSH=true` and let CI publish images. For an additional node, see `IMPORT_HOSTS` below.
+For an optional registry workflow, set `REGISTRY_PREFIX=registry.example.com/nexus PUSH=true`; the default GitLab CI pipeline builds locally and does not push to a registry. For an additional node, see `IMPORT_HOSTS` below.
 
 ### 4. Deploy the application
 
@@ -521,16 +521,16 @@ Detailed procedures: [docs/failure-scenarios.md](docs/failure-scenarios.md) and 
 
 ## CI/CD
 
-The repository includes `.gitlab-ci.yml` with four stages:
+The repository includes `.gitlab-ci.yml` for **local build, local image import and local deployment** on node-1. Jobs run on a self-hosted GitLab Runner with the `shell` executor and tag `nexus-local`. No GitLab Container Registry and no Docker-in-Docker are used.
 
-1. **validate** — `helm lint` (default + production values) and `helm template` sanity checks.
-2. **test** — `order-api` unit tests + build, `notification-worker` build, frontend typecheck + production build, `inventory-api` restore + build.
-3. **build** — Docker-in-Docker multi-service build, push `:<short-sha>` to GitLab Container Registry, also `:latest` on the default branch.
-4. **deploy** — manual `staging` and `production` Helm upgrades using a `KUBECONFIG` File variable with rollout checks; separate manual `observability` job.
+1. **validate** — local `helm lint` (default + production values) and `helm template` sanity checks.
+2. **test** — `order-api` unit tests + build, `notification-worker` build, frontend typecheck + production build, `inventory-api` restore + build, run in local Docker containers.
+3. **build** — `scripts/build-images.sh` builds `nexus/*:<short-sha>` with host Docker; `scripts/import-images.sh` imports them into K3s containerd. Set optional `IMPORT_HOSTS` to import on node-2 too.
+4. **deploy** — manual `deploy:production` runs `scripts/deploy-app.sh`; manual `deploy:observability` runs `scripts/deploy-observability.sh`. Both operate on the local cluster through Helm and kubectl.
 
-Required GitLab CI/CD variables (never commit): `KUBE_CONFIG`, `STAGING_BASE_DOMAIN`, `PRODUCTION_BASE_DOMAIN`, optional `IMAGE_PULL_SECRET`, optional `OBSERVABILITY_CREDENTIALS`.
+Optional CI/CD variables (never commit secrets): `IMPORT_HOSTS` (for example the node-2 SSH alias) and `REPLICAS` (default `2`). `BASE_DOMAIN` and `PUBLIC_IP` come from `/root/nexus-runtime/runtime.env` on node-1.
 
-The pipeline was validated locally (lint/template/build/test/scripts/YAML parsing and local K3s import) but has not been executed against a GitLab runner because no runner/registry credentials were available in the lab environment. On GitHub, the source and documentation are hosted here; GitLab CI remains the reference pipeline, and local scripts are the primary deployment path.
+The pipeline was validated locally (lint/template/build/test/scripts/YAML parsing and local K3s import), but no GitLab project or runner has been registered yet. On GitHub, the source and documentation are hosted here; once you create a GitLab project, the runner setup is documented in [docs/ci-cd.md](docs/ci-cd.md).
 
 See [docs/ci-cd.md](docs/ci-cd.md).
 
@@ -579,7 +579,7 @@ This project is intended as a DevOps/platform-engineering portfolio piece and de
 - **Two-node topology, node-1 retains state:** node-1 is the only K3s server/etcd member and hosts all local-path stateful volumes plus ingress. Losing node-1 takes the platform offline and node-2 loses its tunnel; losing node-2 leaves node-1 serving while stateless replicas can resume there. Add two more server nodes and replicated storage for real HA.
 - **Web-only egress tunnel (lab environment):** both nodes were behind provider firewalls allowing only web ports, so node-2 joins through an SSH Layer-3 tunnel on TCP 443 with policy routing, SNAT and API/Flannel marks. This is a single point of failure for node-2; allow the K3s/Flannel ports or use WireGuard/Tailscale for production.
 - **Local-path storage:** PVCs are tied to node-1; stateful pods cannot reschedule and keep data. Migrate to Longhorn/Ceph/managed block storage for multi-node stateful scheduling.
-- **No real GitLab runner/registry execution:** `.gitlab-ci.yml` is structurally validated and local builds/tests pass, but a live pipeline/registry run needs a runner and credentials.
+- **No real GitLab runner execution:** `.gitlab-ci.yml` is configured for a self-hosted local shell runner (`nexus-local`) that builds and imports images on node-1, and is locally validated, but no GitLab project or runner has been registered in the lab environment.
 - **TLS:** ingresses are HTTP in this lab because no real domain/certificate was provisioned. Both app and observability charts support TLS values; add cert-manager/Let's Encrypt for production.
 - **UI security:** only Grafana has its own login; other observability UIs are reachable without a password and Elasticsearch/Kibana security is disabled inside the cluster. Add SSO/OIDC, Elastic security and network restrictions before public exposure.
 - **Messaging:** Redis Streams was chosen over Kafka/RabbitMQ for the 8 GB footprint. It offers at-least-once delivery but no long-term retention or multi-broker HA here.

@@ -8,7 +8,7 @@
 | Valkey (AOF, streams, notifications) | `BGSAVE` then `tar -czf` of `/data` inside `redis-0` | `/var/backups/nexus/redis-<UTC>.tar.gz` | Recreate pod/PVC and extract to `/data` to restore |
 | Kubernetes cluster state (etcd) | `k3s etcd-snapshot save --name nexus-<UTC>` | `/var/lib/rancher/k3s/server/etcd-snapshots/` | Embedded etcd snapshot of all cluster objects |
 | Runtime credentials | Manual copy | `/root/nexus-runtime/credentials.txt` (mode 600) | **Not** included in backups. Store in a password manager/secret vault |
-| Container images | Rebuild from Git / registry | Git + GitLab registry | Immutable tags per commit |
+| Container images | Rebuild from Git / local Docker build | Local Docker + K3s containerd | GitLab CI builds locally on node-1; optional registry push is not required |
 
 Retention: `BACKUP_DIR` prunes `.gz` files older than `RETENTION_DAYS` (14 by default).
 
