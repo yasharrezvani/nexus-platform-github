@@ -20,21 +20,25 @@ NODE_NAME="${NODE_NAME:-node-2}"
 TLS_SAN="${TLS_SAN:-${NODE_IP}}"
 K3S_VERSION="${K3S_VERSION:-v1.37.4+k3s1}"
 NODE_TOKEN="${NODE_TOKEN:-}"
+# Optional overlay interface for agent joins when Flannel must run over a tunnel/VPN.
+FLANNEL_IFACE="${FLANNEL_IFACE:-}"
 
 if [[ -z "${NODE_TOKEN}" ]]; then
   NODE_TOKEN="$(cat /var/lib/rancher/k3s/server/node-token)"
 fi
 
 if [[ "${NODE_ROLE}" == "agent" ]]; then
+  AGENT_ARGS=(--node-name "${NODE_NAME}" --node-ip "${NODE_IP}")
+  if [[ -n "${FLANNEL_IFACE}" ]]; then
+    AGENT_ARGS+=(--flannel-iface "${FLANNEL_IFACE}")
+  fi
   if ! command -v k3s >/dev/null 2>&1; then
     echo "==> Installing K3s ${K3S_VERSION} (agent mode, joining ${SERVER_URL})"
     curl -sfL https://get.k3s.io | \
       INSTALL_K3S_VERSION="${K3S_VERSION}" \
       K3S_URL="${SERVER_URL}" \
       K3S_TOKEN="${NODE_TOKEN}" \
-      sh -s - agent \
-        --node-name "${NODE_NAME}" \
-        --node-ip "${NODE_IP}"
+      sh -s - agent "${AGENT_ARGS[@]}"
   else
     echo "==> K3s already installed; enabling k3s-agent"
     systemctl enable --now k3s-agent

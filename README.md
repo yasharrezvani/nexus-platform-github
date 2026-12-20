@@ -148,6 +148,8 @@ On K3s, the default kubeconfig is `/etc/rancher/k3s/k3s.yaml`. The scripts use `
 ```bash
 scripts/build-images.sh                 # builds nexus/{frontend,order-api,inventory-api,notification-worker}:0.1.0
 sudo scripts/import-images.sh           # imports into K3s containerd namespace k8s.io
+# Multi-node cluster: also load into every worker (SSH targets, space-separated)
+sudo IMPORT_HOSTS="root@<NODE_2_SSH_ALIAS>" scripts/import-images.sh
 ```
 
 For a registry-backed workflow, set `REGISTRY_PREFIX=registry.example.com/nexus PUSH=true` and let CI publish images.
@@ -190,13 +192,13 @@ Then open `http://nexus.<BASE_DOMAIN>` and dashboards at `grafana.<BASE_DOMAIN>`
 | Script | Purpose |
 | --- | --- |
 | `scripts/build-images.sh` | Build all four application images |
-| `scripts/import-images.sh` | Import images into K3s containerd |
-| `scripts/deploy-app.sh` | Helm upgrade/install the app tier |
+| `scripts/import-images.sh` | Import images into K3s containerd (optionally `IMPORT_HOSTS` for remote nodes) |
+| `scripts/deploy-app.sh` | Helm upgrade/install the app tier with replicas spread across nodes (`REPLICAS`, default 2) |
 | `scripts/deploy-observability.sh` | Deploy the full observability stack with runtime credentials |
 | `scripts/health-check.sh` | Check workloads, app APIs and protected UIs |
 | `scripts/smoke-test.sh` | Run the end-to-end smoke test |
 | `scripts/backup.sh` / `scripts/restore.sh` | PostgreSQL, Valkey and etcd backup / restore |
-| `scripts/join-node.sh` | Join an additional K3s server node |
+| `scripts/join-node.sh` | Join an additional K3s node (`NODE_ROLE=agent` or `server`; optional `FLANNEL_IFACE`) |
 
 ---
 
@@ -279,7 +281,8 @@ See [docs/observability.md](docs/observability.md).
 | Traffic spike | Rate limit 30 orders/min per IP; HPA templates available | Excess requests receive `429 rate_limited` | Scale replicas on multi-node cluster |
 | Bad release | Smoke/health checks fail after deploy | Rolling update with `maxUnavailable: 0`; previous ReplicaSet remains | `helm rollback nexus-platform <revision>` or runbook |
 | Disk pressure | `NexusNodeDiskPressure`, ES/Prometheus retention bounds | Alerts fire before disk full | Prune old backups/logs, expand disk, tune retention |
-| Node failure (single node) | All pods unreachable | Platform offline until node recovers — documented single-node risk | Restore node; or add node-2 to remove SPOF |
+| Node-1 failure | API, etcd, ingress and local-path stateful volumes on node-1 unavailable | Platform offline; node-2 loses its API tunnel | Restore node-1; if lost, rebuild and restore etcd + PostgreSQL/Valkey backups; add etcd members and replicated storage for HA |
+| Node-2 failure | Worker pods on node-2 become unreachable; tunnel reconnects automatically | Stateless replicas keep serving from node-1; node-2 pods reschedule on recovery if resources allow | Check SSH tunnel, node-2 `k3s-agent`, Flannel/VXLAN and `scripts/health-check.sh` |
 
 Detailed procedures: [docs/runbooks/](docs/runbooks/) and [docs/failure-scenarios.md](docs/failure-scenarios.md).
 
@@ -304,18 +307,38 @@ Restore PostgreSQL with `scripts/restore.sh <dump.sql.gz>`, which applies the du
 The cluster was initialised with embedded etcd so additional server nodes can join without downtime:
 
 ```bash
-# On the first server, allow the new node on TCP 6443, 2379-2380, 10250 and UDP 8472.
+# Normal path: on the first server, allow the new node on TCP 6443, 2379-2380, 10250 and UDP 8472.
 SERVER_URL=https://<FIRST_SERVER_IP>:6443 \
 NODE_IP=<NEW_NODE_IP> \
+NODE_ROLE=agent \
 NODE_TOKEN="$(sudo cat /var/lib/rancher/k3s/server/node-token)" \
 sudo -E scripts/join-node.sh
+
+# After the join, load the locally built app images into the new node:
+sudo IMPORT_HOSTS="root@<NODE_2_SSH_ALIAS>" scripts/import-images.sh
 ```
 
-Or use `ansible/prepare-nodes.yml` with an inventory copied from `ansible/inventory.example.ini`. See [docs/runbooks/node-join.md](docs/runbooks/node-join.md) for firewall requirements and verification.
+Use `NODE_ROLE=server` instead of `agent` only when adding an etcd/control-plane member
+(with TCP 2379-2380 open both ways). See [docs/runbooks/node-join.md](docs/runbooks/node-join.md)
+for firewall rules, the web-only egress (SSH tunnel) procedure, and verification.
 
-> **Note:** In the current environment, node 2 (`<node-2-ip>`, redacted from this repository) was reachable from the operator's laptop but every TCP port from node 1 timed out, so it is **not joined yet**. The join script and firewall checklist are ready; see the runbook. Do not commit real IPs or credentials.
+> **Current state:** node-2 is joined as a **worker agent** (`Ready`) over an SSH Layer-3
+> tunnel on TCP 443 because both nodes are behind provider firewalls that filter non-web
+> ports. The tunnel carries the K3s API, Flannel VXLAN and pod traffic; details and caveats
+> are in the node-join runbook. Node-2 is not a control-plane/etcd member.
 
-To scale the app: enable `autoscaling` in values (requires metrics-server, already present in K3s) and raise replicas; move PostgreSQL/Redis to replicated or managed services before scaling beyond a single node's local-path storage. PDBs render automatically once replicas > 1.
+### Workload placement
+
+The four stateless Nexus services run with `replicas: 2` and `topologySpreadConstraints`
+(`kubernetes.io/hostname`, `maxSkew: 1`, `whenUnsatisfiable: ScheduleAnyway`), keeping one
+replica on each node. Stateless observability components (Jaeger, Kibana, OTel Collector,
+kube-state-metrics, Prometheus Operator) can also be scheduled on node-2. Stateful pods
+bound to local-path PVCs (PostgreSQL, Valkey, Prometheus, Alertmanager, Grafana,
+Elasticsearch, Tempo) and Traefik/ServiceLB remain on node-1 because their volumes/ingress
+are node-1-local. ServiceLB is explicitly disabled on node-2 (`svccontroller.k3s.cattle.io/enablelb=false`)
+so it does not take hostPort 443 from node-2's SSH daemon. Move stateful workloads to
+replicated storage before expecting them to fail over. PDBs render automatically with
+multiple replicas.
 
 ---
 
@@ -349,8 +372,8 @@ Summary (details in the benchmark document):
 
 ## Limitations and trade-offs
 
-- **Single-node topology**: the initial deployment has one node and one replica of each stateful dependency. It is highly available at the process level (probes + restarts) but not at the node level until additional nodes join.
-- **Node 2 not joined**: TCP from node 1 to node 2 was filtered/timed out at build time despite ICMP and laptop SSH working. Firewall/security-group rules are documented; no cluster join was possible from node 1.
+- **Two-node topology, node-1 retains state**: node-2 is joined as a worker agent over an SSH tunnel because provider firewalls allow only web ports; node-1 remains the single control-plane/etcd server and hosts all local-path stateful volumes plus ingress. Losing node-1 takes the platform offline and node-2 loses its tunnel; losing node-2 leaves node-1 serving while stateless replicas resume on node-1 if capacity permits.
+- **Web-only egress workaround**: node-2 joins through an SSH Layer-3 tunnel on TCP 443 with policy routing, SNAT and API/Flannel marks. It works but is a single point of failure for node-2; allow the K3s/Flannel ports in the provider firewall or use WireGuard/Tailscale for production.
 - **No GitLab/GitHub project or runner**: `.gitlab-ci.yml` was authored and validated structurally, but real pipeline execution, registry push and cluster deployment from GitLab require credentials and a runner that were not available.
 - **TLS**: ingresses are HTTP because no real domain/certificate was provided. Both app and observability charts support TLS via values.
 - **UI security**: dashboards use shared basic auth; Kibana/Elasticsearch security is disabled inside the cluster. Add SSO/OIDC and Elastic security for internet-exposed production.

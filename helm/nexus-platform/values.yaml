@@ -83,6 +83,8 @@ frontend:
   nodeSelector: {}
   tolerations: []
   affinity: {}
+  # Keep replicas on different nodes when the cluster has capacity (soft constraint).
+  spreadAcrossNodes: true
 
 orderApi:
   enabled: true
@@ -112,6 +114,7 @@ orderApi:
   nodeSelector: {}
   tolerations: []
   affinity: {}
+  spreadAcrossNodes: true
 
 inventoryApi:
   enabled: true
@@ -141,6 +144,7 @@ inventoryApi:
   nodeSelector: {}
   tolerations: []
   affinity: {}
+  spreadAcrossNodes: true
 
 notificationWorker:
   enabled: true
@@ -170,6 +174,7 @@ notificationWorker:
   nodeSelector: {}
   tolerations: []
   affinity: {}
+  spreadAcrossNodes: true
 
 ingress:
   enabled: true

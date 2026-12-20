@@ -123,4 +123,13 @@ spec:
       affinity:
         {{- toYaml . | nindent 8 }}
       {{- end }}
+      {{- if .Values.notificationWorker.spreadAcrossNodes }}
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector:
+            matchLabels:
+              {{- include "nexus.selectorLabels" (dict "root" . "name" "notification-worker") | nindent 14 }}
+      {{- end }}
 {{- end }}

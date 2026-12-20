@@ -8,6 +8,8 @@ ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 NAMESPACE="${NAMESPACE:-nexus}"
 RELEASE="${RELEASE:-nexus-platform}"
 TAG="${TAG:-0.1.0}"
+# Replicas per stateless service; chart spreads matching replicas across nodes.
+REPLICAS="${REPLICAS:-2}"
 REGISTRY_PREFIX="${REGISTRY_PREFIX:-nexus}"
 RUNTIME_DIR="${RUNTIME_DIR:-/root/nexus-runtime}"
 [[ -r "${RUNTIME_DIR}/runtime.env" ]] && source "${RUNTIME_DIR}/runtime.env"
@@ -28,7 +30,11 @@ helm upgrade --install "${RELEASE}" "${ROOT_DIR}/helm/nexus-platform" \
   --set frontend.image.tag="${TAG}" \
   --set orderApi.image.tag="${TAG}" \
   --set inventoryApi.image.tag="${TAG}" \
-  --set notificationWorker.image.tag="${TAG}"
+  --set notificationWorker.image.tag="${TAG}" \
+  --set frontend.replicas="${REPLICAS}" \
+  --set orderApi.replicas="${REPLICAS}" \
+  --set inventoryApi.replicas="${REPLICAS}" \
+  --set notificationWorker.replicas="${REPLICAS}"
 
 kubectl -n "${NAMESPACE}" get pods,svc,ingress,pvc -o wide
 echo

@@ -2,8 +2,8 @@
 
 ## Infrastructure
 
-- **Single-node cluster**: one K3s server (`node-1`) with embedded etcd and local-path storage. A node failure takes the platform offline. Adding two more server nodes gives etcd quorum; stateful workloads still need replicated storage.
-- **Node 2 not joined**: from `node-1`, TCP ports 22, 6443, 10250 and 8472 to node 2 timed out even though ICMP replied and SSH worked from the operator's laptop. This indicates IP-restricted firewalling at node 2 or its provider. The join script and firewall requirements are prepared; the join could not be executed from node 1.
+- **Two-node cluster, node-1 holds control plane and state**: node-1 is the K3s server with embedded etcd, ingress, and local-path storage. Node-2 is a worker agent joined over an SSH Layer-3 tunnel on TCP 443 because provider firewalls allow only web ports. Losing node-1 takes the platform offline; losing node-2 leaves node-1 serving while stateless replicas resume there. Adding two more server nodes gives etcd quorum; stateful workloads still need replicated storage.
+- **Web-only egress tunnel**: node-2 depends on node-1's SSH tunnel plus policy routing, SNAT and API/Flannel marks. A tunnel failure marks node-2 NotReady even though node-1 remains healthy. Allow the K3s/Flannel ports in the provider firewall, or move to WireGuard/Tailscale, before treating node-2 as production HA capacity.
 - **No TLS**: ingresses serve plain HTTP with nip.io hostnames because no domain/certificate was available. Charts support TLS secrets.
 - **No GitLab execution**: no GitLab project, runner, registry credentials or kubeconfig for CI were provided. `.gitlab-ci.yml` is authored and locally validated but not executed end-to-end on GitLab.
 - **Reverse-proxy assumption**: `order-api` trusts one proxy hop and rate limits per client IP; with CDN/proxy chains adjust `trust proxy` and rate-limit strategy.
@@ -12,7 +12,7 @@
 
 - **PostgreSQL single instance**: no streaming replication, no automated failover. Restore is from daily logical dumps; RPO up to 24h unless backups run more often.
 - **Redis/Valkey single instance**: Streams provide at-least-once delivery and consumer groups, but the broker itself is not replicated. Notifications are stored in a capped Redis list, so history is limited to the last 100 entries.
-- **Local-path storage**: PVCs are tied to node-1; pods cannot reschedule to another node and keep data. Migrate to Longhorn/Ceph/managed block storage before multi-node stateful scheduling.
+- **Local-path storage**: PVCs are tied to node-1; pods cannot reschedule to node-2 and keep data. Stateful workloads (PostgreSQL, Valkey, Prometheus, Alertmanager, Grafana, Elasticsearch, Tempo) stay on node-1; migrate to Longhorn/Ceph/managed block storage before multi-node stateful scheduling.
 - **Schema management**: services apply idempotent schema/seed statements at startup; no versioned migration tool (Flyway/EF migrations) yet.
 
 ## Observability

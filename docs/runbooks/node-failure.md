@@ -3,7 +3,8 @@
 ## Symptoms
 
 - `NexusNodeMemoryPressure`, `NexusNodeDiskPressure`, node `NotReady`, pods evicted or OOMKilled.
-- On a single-node cluster, all endpoints unreachable.
+- If node-1 fails, all endpoints are unreachable (ingress, etcd, stateful volumes).
+- If node-2 or its SSH tunnel fails, node-2 is `NotReady` and worker replicas go away, but node-1 stays reachable.
 
 ## Triage
 
@@ -45,12 +46,19 @@ kubectl -n nexus get events --sort-by=.lastTimestamp | tail -20
 - ImagePullBackOff → verify image tag/registry path and that images are imported or registry credentials exist (`global.imageRegistry`, `global.imagePullSecrets`).
 - PVC Pending → check local-path provisioner pod and disk.
 
-## Single-node outage
+## Single-node outage (node-1)
 
 1. Recover the host/provider console. If the VM is lost, provision a new host and follow [backup-recovery.md](../backup-recovery.md) full disaster recovery.
 2. Restore etcd snapshot only if cluster objects are corrupted; otherwise reinstall K3s and restore app/observability.
 3. Verify with `scripts/health-check.sh` and smoke test.
 
+## Node-2 or tunnel outage
+
+1. Check node-2 reachability (`ssh` on port 443) and on node-1 `systemctl status nexus-ssh-tunnel`, `ip -br addr show tun0`.
+2. On node-2 check `systemctl status nexus-tunnel-net k3s-agent`, `ip rule`, `ip route show table 100`, the mangle/SNAT rules, and that `svclb-traefik` is not bound to hostPort 443 (`ss -ltnp | grep :443`).
+3. Killer tunnel and k3s-agent recover automatically; restart `nexus-ssh-tunnel` (node-1) or `nexus-tunnel-net`/`k3s-agent` (node-2) if not.
+4. Confirm `kubectl get nodes -o wide`, app replicas rescheduled one per node, and `kubectl -n observability logs deploy/kube-prometheus-stack-kube-state-metrics --tail=5` (pod-to-API routing on node-2).
+
 ## Multi-node considerations
 
-With etcd quorum (3 servers), one node failure keeps the control plane available. Stateful pods using local-path remain bound to their original node until it returns; migrate storage before relying on rescheduling.
+With etcd quorum (3 servers), one node failure keeps the control plane available. Stateful pods using local-path remain bound to their original node until it returns; migrate storage before relying on rescheduling. On this two-node cluster node-1 still holds the only etcd member and all local-path volumes.

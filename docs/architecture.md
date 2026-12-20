@@ -4,6 +4,12 @@
 
 Nexus Platform demonstrates a realistic microservices commerce system that fits on a single 4 vCPU / 8 GB RAM node while keeping a clean path to multi-node operation. Two languages (Node.js and ASP.NET Core) exercise polyglot operations, metrics, logs, and distributed tracing end to end.
 
+## Deployment topology
+
+- **node-1** — K3s control-plane/etcd server, public ingress (`svclb-traefik` + Traefik), and all local-path PVC workloads (PostgreSQL, Valkey, Prometheus, Alertmanager, Grafana, Elasticsearch, Tempo).
+- **node-2** — K3s worker agent behind provider filtering, joined through an SSH Layer-3 tunnel on TCP 443 (API, Flannel VXLAN and pod traffic). Runs one replica of each stateless Nexus service (2 replicas with hostname topology spread), plus Fluent Bit, node-exporter and stateless observability components (Jaeger, Kibana, OTel Collector, kube-state-metrics, Prometheus Operator).
+- **Node-2 traffic** uses policy routing (`fwmark 0x1` → table `100`), SNAT on `tun0`, and OUTPUT/PREROUTING marks for K3s API, Kubernetes API ClusterIP and Flannel VXLAN; ServiceLB is disabled on node-2 (`svccontroller.k3s.cattle.io/enablelb=false`) so SSH keeps port 443. See [runbooks/node-join.md](runbooks/node-join.md).
+
 ## Components
 
 | Component | Kind | Namespace | Port(s) | Notes |
