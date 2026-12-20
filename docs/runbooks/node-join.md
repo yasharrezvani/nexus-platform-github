@@ -18,9 +18,16 @@ sudo ufw allow from <NODE_1_IP> to any
 # or provider firewall/security group: allow all traffic from <NODE_1_IP>
 ```
 
-If node-2 is behind a provider firewall/security group, add an inbound rule permitting `<NODE_1_IP>` on the ports above.
+If node-2 is behind a provider firewall/security group, add an inbound rule permitting `<NODE_1_IP>` on the ports above. If the provider also filters **outbound** traffic, add matching outbound rules to `<NODE_1_IP>` as well.
 
-> **Current status in this environment**: node-2 replies to ICMP and accepts SSH from the operator laptop, but TCP 22/6443/10250/8472 from node-1 time out. This proves IP-restricted filtering. The node could not be joined from node-1 until the rules allow node-1.
+> **Current status in this environment**: both nodes are behind provider-level filtering that only permits web ports (TCP 80/443 and DNS 53); host `ufw`/`iptables` are inactive. SSH was moved to port 443 on node-2 so node-1 can administer it. That makes SSH work, but it is **not enough to join K3s**: from node-1, TCP 6443/2379/2380/10250 and UDP 8472 to node-2 still time out, and from node-2 the same ports to node-1 time out. The provider firewall must allow the node-to-node traffic below before a join can succeed.
+
+### Web-only egress environments
+
+SSH over 443 is only a management workaround. K3s cannot join over 443 alone because it needs the API, etcd, kubelet and VXLAN ports. The simplest fix is to add a rule on **both** provider firewalls that allows all traffic between the two node IPs. If you prefer least privilege, allow the specific ports from the table above in both directions.
+
+After the provider rules are in place, verify with the connectivity check below. Do not attempt the join until `6443`, `10250`, and (for a server join) `2379`/`2380` are reachable; a half-open join leaves K3s retrying and can require cleanup of `/var/lib/rancher/k3s` on the new node.
+
 
 ## Verify connectivity from node-1
 
@@ -45,6 +52,22 @@ sudo -E scripts/join-node.sh
 ```
 
 The script installs K3s `v1.37.4+k3s1` as an additional **server** (control-plane/etcd member) with `--server`, `--node-name node-2`, `--node-ip`, `--tls-san <NODE_2_IP>`, `--write-kubeconfig-mode 644`, `--secrets-encryption`.
+
+### Recommended for a two-node WAN cluster: join as an agent
+
+Two etcd servers do not provide fault tolerance (quorum is 2/2) and cross-provider/WAN etcd latency is risky. For a second node used mainly for compute, join it as a **worker agent** instead:
+
+```bash
+# Run on node-2 (after provider firewall rules allow node-2 -> node-1:6443
+# and node-1 -> node-2:10250/UDP 8472)
+SERVER_URL=https://<NODE_1_IP>:6443 \
+NODE_IP=<NODE_2_IP> \
+NODE_ROLE=agent \
+NODE_TOKEN="${TOKEN}" \
+sudo -E scripts/join-node.sh
+```
+
+For an agent join, node-2 only needs outbound TCP `6443` to node-1; node-1 must reach node-2 TCP `10250` (kubelet) and UDP `8472` (VXLAN). Agent nodes do not run etcd, reducing WAN/etcd risk. Promote a third server or add a third low-latency node before relying on control-plane HA.
 
 Alternatively use Ansible:
 
