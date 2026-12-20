@@ -12,7 +12,7 @@ Nexus needs metrics, alerting, production-style dashboards, distributed tracing 
 - **Metrics/alerts/dashboards**: kube-prometheus-stack (Prometheus Operator, Prometheus, Alertmanager, Grafana, node-exporter, kube-state-metrics), custom ServiceMonitors and PrometheusRules, and a Nexus overview dashboard stored as JSON in Git and provisioned via Grafana sidecar ConfigMap.
 - **Tracing**: applications export OTLP → OpenTelemetry Collector (memory limiter + batch) → Jaeger all-in-one (in-memory live search) and Tempo single-binary (local-path PVC, 24h retention). Grafana has Jaeger and Tempo datasources; Tempo links to Elasticsearch logs.
 - **Logging (EFK)**: Fluent Bit DaemonSet reads `/var/log/containers/*.log`, enriches with Kubernetes metadata and parses JSON logs, writes daily `nexus-logs-*` indices to single-node Elasticsearch 8.17.3; Kibana 8.17.3 provides search UI. Loki is intentionally not used.
-- **Access control**: UIs are published via Traefik with a shared basic-auth Middleware backed by a runtime-generated `dashboard-auth` Secret. Credentials live outside Git.
+- **Access control**: UIs are published via Traefik without basic auth; Grafana keeps its own admin login. Restrict the unauthenticated UIs by firewall/ingress ACL or add SSO before production exposure.
 
 ## Consequences
 

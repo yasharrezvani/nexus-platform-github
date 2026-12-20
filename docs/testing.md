@@ -10,7 +10,7 @@
 | .NET build | `dotnet build applications/inventory-api/InventoryApi.csproj -c Release` | Compilation of minimal APIs and Npgsql usage |
 | Helm | `helm lint helm/nexus-platform` and `helm template ...` | Chart schema and render correctness |
 | Smoke E2E | `BASE_URL=http://nexus.<domain> tests/smoke.sh` | Live behavior across frontend, APIs, database, Redis Streams and worker |
-| Health | `scripts/health-check.sh` | Rollout status + all endpoints + protected UIs + auth 401 enforcement |
+| Health | `scripts/health-check.sh` | Rollout status + all endpoints + all UIs reachable (200) |
 
 ## Smoke test details
 
@@ -40,7 +40,7 @@ Run these in a non-production environment or knowingly on the lab cluster:
 7. **Insufficient stock**: order quantity 10 repeatedly until stock is exhausted; expect `409 insufficient_stock` with `available`.
 8. **Idempotency**: same order reservation replay is handled by unique `order_id` in `inventory_reservations` (returns original reservation, does not decrement twice).
 9. **Rollback**: `helm -n nexus history nexus-platform`; `helm -n nexus rollback nexus-platform <rev>`; verify smoke.
-10. **Dashboard access**: `curl -o /dev/null -w '%{http_code}' http://grafana.<domain>/api/health` → `401`; with `-u user:pass` → `200`.
+10. **Dashboard access**: `curl -o /dev/null -w '%{http_code}' http://grafana.<domain>/api/health` → `200`; Prometheus `/-/ready`, Alertmanager `/-/ready`, Jaeger `/`, Tempo `/ready` and Kibana `/api/status` also return `200` without basic auth.
 
 ## Observability verification
 

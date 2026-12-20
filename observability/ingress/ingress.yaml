@@ -1,12 +1,11 @@
-# Exposes observability UIs through Traefik. All routes require basic auth via the
-# observability-dashboard-auth Traefik Middleware defined in namespace.yaml.
+# Exposes observability UIs through Traefik without basic auth.
 # Hostnames use the example.com placeholder; scripts/deploy-observability.sh rewrites
 # them to the real base domain before applying.
 #
 # Grafana, Prometheus and Alertmanager are exposed by the kube-prometheus-stack chart
-# ingresses (also annotated with observability-dashboard-auth). Do not create duplicate
-# ingresses for those hosts here: they would reference non-existent `grafana` and
-# `prometheus` Services and make Traefik route/login requests fail intermittently.
+# ingresses. Do not create duplicate ingresses for those hosts here: they would
+# reference non-existent `grafana` and `prometheus` Services and break routing.
+# Grafana keeps its own admin login; the other UIs are reachable without a password.
 apiVersion: networking.k8s.io/v1
 kind: Ingress
 metadata:
@@ -16,7 +15,6 @@ metadata:
     app.kubernetes.io/part-of: nexus-platform
   annotations:
     traefik.ingress.kubernetes.io/router.entrypoints: web
-    traefik.ingress.kubernetes.io/router.middlewares: observability-dashboard-auth@kubernetescrd
 spec:
   ingressClassName: traefik
   rules:
@@ -50,7 +48,6 @@ metadata:
     app.kubernetes.io/part-of: nexus-platform
   annotations:
     traefik.ingress.kubernetes.io/router.entrypoints: web
-    traefik.ingress.kubernetes.io/router.middlewares: observability-dashboard-auth@kubernetescrd
 spec:
   ingressClassName: traefik
   rules:

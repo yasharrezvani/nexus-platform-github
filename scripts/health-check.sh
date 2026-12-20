@@ -69,19 +69,13 @@ check_json "stats" "${APP_URL}/api/stats" 'has("totalOrders")'
 
 echo
 echo "==> Observability UIs"
-if [[ -r "${CRED_FILE}" ]]; then
-  # shellcheck disable=SC1090
-  source "${CRED_FILE}"
-  AUTH=(-u "${DASHBOARD_BASIC_AUTH_USER}:${DASHBOARD_BASIC_AUTH_PASSWORD}")
-  check_url "no-auth" "http://grafana.${BASE_DOMAIN}/api/health" "401"
-  check_url "grafana" "http://grafana.${BASE_DOMAIN}/api/health" "200" "${AUTH[@]}"
-  check_url "prometheus" "http://prometheus.${BASE_DOMAIN}/-/ready" "200" "${AUTH[@]}"
-  check_url "alertmanager" "http://alertmanager.${BASE_DOMAIN}/-/ready" "200" "${AUTH[@]}"
-  check_url "jaeger" "http://jaeger.${BASE_DOMAIN}/" "200" "${AUTH[@]}"
-  check_url "kibana" "http://kibana.${BASE_DOMAIN}/api/status" "200" "${AUTH[@]}"
-else
-  echo "SKIP  observability UI checks (missing ${CRED_FILE})"
-fi
+# Dashboards are exposed without Traefik basic auth; Grafana keeps its own login.
+check_url "grafana" "http://grafana.${BASE_DOMAIN}/api/health" "200"
+check_url "prometheus" "http://prometheus.${BASE_DOMAIN}/-/ready" "200"
+check_url "alertmanager" "http://alertmanager.${BASE_DOMAIN}/-/ready" "200"
+check_url "jaeger" "http://jaeger.${BASE_DOMAIN}/" "200"
+check_url "tempo" "http://tempo.${BASE_DOMAIN}/ready" "200"
+check_url "kibana" "http://kibana.${BASE_DOMAIN}/api/status" "200"
 
 echo
 if [[ "${FAILURES}" -eq 0 ]]; then

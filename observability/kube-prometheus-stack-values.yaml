@@ -60,7 +60,6 @@ alertmanager:
     ingressClassName: traefik
     annotations:
       traefik.ingress.kubernetes.io/router.entrypoints: web
-      traefik.ingress.kubernetes.io/router.middlewares: observability-dashboard-auth@kubernetescrd
     hosts:
       - alertmanager.nexus.example.com
     paths:
@@ -112,7 +111,6 @@ grafana:
     ingressClassName: traefik
     annotations:
       traefik.ingress.kubernetes.io/router.entrypoints: web
-      traefik.ingress.kubernetes.io/router.middlewares: observability-dashboard-auth@kubernetescrd
     hosts:
       - grafana.nexus.example.com
     path: /
@@ -141,7 +139,6 @@ prometheus:
     ingressClassName: traefik
     annotations:
       traefik.ingress.kubernetes.io/router.entrypoints: web
-      traefik.ingress.kubernetes.io/router.middlewares: observability-dashboard-auth@kubernetescrd
     hosts:
       - prometheus.nexus.example.com
     paths:

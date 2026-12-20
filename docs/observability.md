@@ -8,7 +8,7 @@
 | Traces | Jaeger (live) + Tempo (durable) | OpenTelemetry SDK → OTel Collector → OTLP gRPC | Jaeger UI, Grafana Explore |
 | Logs | Elasticsearch 8.17.3 | Fluent Bit DaemonSet → Elasticsearch HTTP | Kibana, Grafana Elasticsearch datasource |
 
-All public UIs sit behind the `observability-dashboard-auth` Traefik basic-auth Middleware. Credentials are generated during `scripts/deploy-observability.sh` and stored in `/root/nexus-runtime/credentials.txt` (mode 600), never in Git.
+All public UIs are exposed through Traefik without basic auth. Grafana keeps its own admin login; its password is generated during `scripts/deploy-observability.sh` and stored in `/root/nexus-runtime/credentials.txt` (mode 600), never in Git. Prometheus, Alertmanager, Jaeger, Tempo and Kibana are reachable without a password.
 
 ## Metrics
 
@@ -110,7 +110,7 @@ curl -s http://127.0.0.1:3200/ready
 - Fluent Bit runs as a DaemonSet on all nodes (tolerates all taints), reading `/var/log/containers/*.log` with CRI parsing and excluding its own logs.
 - Kubernetes filter merges pod/namespace labels and parses JSON logs emitted by pino (.NET also uses JSON console formatter). The original line stays in `log`, parsed JSON in `log_processed`.
 - Output plugin `es` writes to `elasticsearch.observability.svc.cluster.local:9200`, indices `nexus-logs-YYYY.MM.DD`, `Suppress_Type_Name On`, `Retry_Limit False`, filesystem buffering capped at 512 MB under `/var/lib/nexus/fluent-bit`.
-- Elasticsearch runs single-node with security disabled (ClusterIP only), 512m JVM heap, 4Gi PVC, readiness waits for `yellow`; Kibana runs with security disabled behind Traefik basic auth.
+- Elasticsearch runs single-node with security disabled (ClusterIP only), 512m JVM heap, 4Gi PVC, readiness waits for `yellow`; Kibana runs with security disabled and is exposed through Traefik without basic auth.
 - Kibana data view: index pattern `nexus-logs-*`, time field `@timestamp`. Kibana is not auto-provisioned with the data view; create it once in **Stack Management → Data Views** (or via Kibana saved objects API).
 
 Useful checks:

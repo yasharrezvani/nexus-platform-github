@@ -105,7 +105,7 @@ See [docs/architecture.md](docs/architecture.md) for sequence diagrams and desig
 ├── helm/nexus-platform/          # Application Helm chart + production values
 ├── observability/
 │   ├── kube-prometheus-stack-values.yaml
-│   ├── namespace.yaml            # Namespace + Traefik basic-auth Middleware
+│   ├── namespace.yaml            # Observability namespace
 │   ├── prometheus/               # ServiceMonitors + PrometheusRule alerts
 │   ├── tempo/                    # Single-binary Tempo + PVC
 │   ├── jaeger/                   # Jaeger all-in-one (live UI)
@@ -173,7 +173,7 @@ scripts/deploy-observability.sh
 This generates runtime UI credentials once and writes them **outside the repository** to `/root/nexus-runtime/credentials.txt` (mode `600`):
 
 - Grafana admin username/password
-- Traefik basic-auth username/password protecting Grafana, Prometheus, Alertmanager, Jaeger, Tempo and Kibana
+- No basic-auth password: Grafana, Prometheus, Alertmanager, Jaeger, Tempo and Kibana are published without the Traefik basic-auth prompt; Grafana still requires its own admin login
 
 The script deploys kube-prometheus-stack, Tempo, Jaeger, OTel Collector, EFK, Grafana datasources/dashboard, ServiceMonitors, alert rules, and protected ingresses.
 
@@ -248,7 +248,7 @@ See [docs/ci-cd.md](docs/ci-cd.md).
 
 - **Fluent Bit** DaemonSet tails `/var/log/containers/*.log` with the CRI parser, enriches records with Kubernetes metadata (`kubernetes` filter, `Merge_Log On`), adds `cluster=nexus-platform`, and writes daily indices `nexus-logs-YYYY.MM.DD` to Elasticsearch.
 - **Elasticsearch** 8.17.3 single-node StatefulSet, 512m heap, 4Gi PVC, cluster-internal ClusterIP (security disabled inside the cluster only).
-- **Kibana** 8.17.3 exposed behind Traefik basic auth; create a data view for `nexus-logs-*` with time field `@timestamp` (also pre-provisioned as a Grafana Elasticsearch datasource).
+- **Kibana** 8.17.3 exposed through Traefik without basic auth; create a data view for `nexus-logs-*` with time field `@timestamp` (also pre-provisioned as a Grafana Elasticsearch datasource).
 - Fluent Bit keeps a file-system buffer under `/var/lib/nexus/fluent-bit` for short Elasticsearch outages.
 
 See [docs/observability.md](docs/observability.md).
@@ -347,9 +347,9 @@ multiple replicas.
 - **Pod Security Admission**: `nexus` namespace enforces `restricted`; all app pods run non-root, drop all capabilities, disable privilege escalation, use `RuntimeDefault` seccomp, and most use read-only root filesystems with emptyDir mounts.
 - **NetworkPolicies**: default deny ingress in `nexus`; explicit allow rules for Traefik → web services, order-api → inventory-api, observability → metrics ports, apps → PostgreSQL, order-api/worker → Redis.
 - **Secrets**: no credentials in Git. Data credentials are generated at install time and preserved on upgrade; observability UI credentials are generated once into `/root/nexus-runtime` (mode 600). `.gitignore` excludes env files, runtime dirs, dumps and build outputs.
-- **UI protection**: Grafana, Prometheus, Alertmanager, Jaeger, Tempo and Kibana require Traefik basic auth; verified by `health-check.sh` checking `401` without credentials and `200` with.
+- **UI protection**: Grafana requires its own admin login; Prometheus, Alertmanager, Jaeger, Tempo and Kibana are exposed without Traefik basic auth (the basic-auth Middleware and password were removed). `health-check.sh` verifies each UI returns `200`.
 - **Application hardening**: Helmet headers, JSON body limit, zod validation, order rate limiting, parameterized SQL, idempotent reservations, correlation IDs, structured logs without sensitive payloads.
-- **Rotation**: rotate the node-2 password shared in chat, Kubernetes data credentials, Grafana/admin and basic-auth passwords before exposing dashboards publicly. Enable TLS (`ingress.tls.enabled=true`) with a real domain and cert-manager or pre-created TLS secret.
+- **Rotation**: rotate the node-2 password shared in chat, Kubernetes data credentials and Grafana/admin passwords before exposing dashboards publicly. Enable TLS (`ingress.tls.enabled=true`) with a real domain and cert-manager or pre-created TLS secret.
 - **Supply chain**: images are pinned to explicit tags; CI tests before build; the `.NET` OpenTelemetry exporter warning should be addressed by bumping package versions in a maintenance PR.
 
 See [docs/security.md](docs/security.md).
@@ -376,7 +376,7 @@ Summary (details in the benchmark document):
 - **Web-only egress workaround**: node-2 joins through an SSH Layer-3 tunnel on TCP 443 with policy routing, SNAT and API/Flannel marks. It works but is a single point of failure for node-2; allow the K3s/Flannel ports in the provider firewall or use WireGuard/Tailscale for production.
 - **No GitLab/GitHub project or runner**: `.gitlab-ci.yml` was authored and validated structurally, but real pipeline execution, registry push and cluster deployment from GitLab require credentials and a runner that were not available.
 - **TLS**: ingresses are HTTP because no real domain/certificate was provided. Both app and observability charts support TLS via values.
-- **UI security**: dashboards use shared basic auth; Kibana/Elasticsearch security is disabled inside the cluster. Add SSO/OIDC and Elastic security for internet-exposed production.
+- **UI security**: only Grafana has its own login; Prometheus, Alertmanager, Jaeger, Tempo and Kibana are reachable without a password, and Kibana/Elasticsearch security is disabled inside the cluster. Restrict these UIs by firewall/ingress ACL and add SSO/OIDC plus Elastic security for internet-exposed production.
 - **Storage**: local-path volumes are node-bound; no replication or Longhorn/Ceph. Backups are logical/etcd snapshots; no cross-region replication.
 - **Messaging**: Redis Streams was chosen over Kafka/RabbitMQ for the 8 GB footprint. It offers at-least-once delivery but no long-term retention or multi-broker HA here.
 - **Tracing**: Jaeger is in-memory (live debugging); Tempo on local-path is the durable store with 24h retention. Extend to object storage for longer retention.

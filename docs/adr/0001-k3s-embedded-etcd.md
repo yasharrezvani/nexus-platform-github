@@ -11,7 +11,7 @@
 - **Consequences**:
   - Additional control-plane nodes can join with the server token later; etcd tolerates one failure at 3 servers.
   - local-path storage is node-bound; stateful pods cannot move across nodes without migrating storage.
-  - No advanced network policy features beyond Kubernetes NetworkPolicy; Traefik handles ingress and basic auth.
+  - No advanced network policy features beyond Kubernetes NetworkPolicy; Traefik handles ingress.
 
 # ADR 0002 — Observability stack: Prometheus, Grafana, Jaeger + Tempo, EFK
 
@@ -21,7 +21,7 @@
 - **Decision**:
   - Metrics: `kube-prometheus-stack` with ServiceMonitors and custom PrometheusRule alerts; Grafana provisioned with a custom Nexus dashboard.
   - Traces: applications emit OTLP to one collector which fans out to Jaeger all-in-one (in-memory live UI) and Tempo single-binary with a 2Gi local PVC (durable 24h store). Both are Grafana datasources.
-  - Logs: Fluent Bit DaemonSet → Elasticsearch 8.17.3 single-node (512m heap) → Kibana 8.17.3. Elasticsearch security is disabled because it is ClusterIP-only; all UIs require Traefik basic auth.
+  - Logs: Fluent Bit DaemonSet → Elasticsearch 8.17.3 single-node (512m heap) → Kibana 8.17.3. Elasticsearch security is disabled because it is ClusterIP-only; Grafana keeps its own admin login and the other UIs are exposed without basic auth.
   - Retention sized to fit 8 GB: Prometheus 3d/3GB, ES 4Gi PVC, Tempo 24h.
 - **Consequences**:
   - Full observability consumes ~45–50% of node RAM requests; limits overlap physical memory so burst behavior must be watched.

@@ -26,7 +26,7 @@ kubectl -n observability logs deploy/kube-prometheus-stack-grafana --tail=80
 - Re-apply stack idempotently: `BASE_DOMAIN=<domain> scripts/deploy-observability.sh` (does not regenerate credentials unless missing).
 - Verify ServiceMonitor selector freedom: `prometheus.prometheusSpec.serviceMonitorSelectorNilUsesHelmValues=false` in values.
 - Grafana login issues: credentials are in `/root/nexus-runtime/credentials.txt`. If lost, regenerate the htpasswd with `REGENERATE_AUTH=true` — note this uses the password in the existing credentials file, so to reset password edit the file and rerun (or delete the file to generate new credentials; update Grafana admin password via Helm values `--set grafana.adminPassword=...`).
-- Basic auth returns 401/404: confirm Middleware `observability/dashboard-auth` and annotations `traefik.ingress.kubernetes.io/router.middlewares: observability-dashboard-auth@kubernetescrd`.
+- Basic auth was intentionally removed from the UIs: a `401`/`503` on a dashboard usually means a stale Middleware annotation, missing Service endpoint or a Traefik reload. Check `kubectl -n observability get ingress` (middleware annotations should be `<none>`) and `kubectl -n observability get endpoints`.
 
 ## Tempo / Jaeger / Collector
 
