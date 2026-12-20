@@ -1,44 +1,52 @@
 # Nexus Platform
 
-A production-lean, cloud-native commerce platform on Kubernetes: an animated React storefront, a Node.js **order-api**, an ASP.NET Core **inventory-api**, a Redis Streams **notification-worker**, PostgreSQL, Valkey, and a complete observability stack (**Prometheus, Grafana, Alertmanager, Jaeger, Tempo, OpenTelemetry Collector, Elasticsearch, Fluent Bit, Kibana**).
+> A production-style, cloud-native e-commerce platform on Kubernetes — React storefront, Node.js **order-api**, ASP.NET Core **inventory-api**, Redis Streams **notification-worker**, PostgreSQL, Valkey, and a full observability stack (**Prometheus, Grafana, Alertmanager, Jaeger, Tempo, OpenTelemetry Collector, Elasticsearch, Fluent Bit, Kibana**) with Helm packaging, GitLab CI/CD, backups, runbooks and a repeatable from-zero recovery guide.
 
-It is designed to run on a constrained single node today and scale out to a multi-node K3s cluster without changing the application architecture.
+**Repository:** [github.com/yasharrezvani/nexus-platform-github](https://github.com/yasharrezvani/nexus-platform-github)
+
+The project is designed to fit on a **single 4 vCPU / 8 GB node** for a lab, then scale to a **two-node K3s cluster** without changing the application architecture. Stateless services use hostname topology spread constraints to keep one replica on each node while stateful workloads stay on local-path storage.
 
 ---
 
 ## Table of Contents
 
-- [What is included](#what-is-included)
+- [Project highlights](#project-highlights)
 - [Architecture](#architecture)
+- [Technology stack](#technology-stack)
+- [Services and endpoints](#services-and-endpoints)
+- [Order flow](#order-flow)
 - [Repository layout](#repository-layout)
-- [Quick start](#quick-start)
-- [CI/CD](#cicd)
+- [Quick start (fresh server)](#quick-start-fresh-server)
+- [Rebuild from zero / new-server recovery](#rebuild-from-zero--new-server-recovery)
+- [Configuration reference](#configuration-reference)
+- [Multi-node K3s and workload placement](#multi-node-k3s-and-workload-placement)
 - [Observability](#observability)
-- [Testing](#testing)
-- [Failure scenarios and recovery](#failure-scenarios-and-recovery)
-- [Backup and recovery](#backup-and-recovery)
-- [Scaling out and joining nodes](#scaling-out-and-joining-nodes)
 - [Security](#security)
+- [Testing](#testing)
 - [Benchmarks](#benchmarks)
+- [Backup and recovery](#backup-and-recovery)
+- [Failure scenarios](#failure-scenarios)
+- [CI/CD](#cicd)
+- [Troubleshooting and FAQ](#troubleshooting-and-faq)
+- [Skills demonstrated](#skills-demonstrated)
 - [Limitations and trade-offs](#limitations-and-trade-offs)
 - [Documentation index](#documentation-index)
 
 ---
 
-## What is included
+## Project highlights
 
-| Layer | Technology | Highlights |
-| --- | --- | --- |
-| Frontend | React 18, TypeScript, Vite, Framer Motion, Lucide | Animated storefront, live stats, order creation modal, order table, notification activity feed, architecture overview; accessible reduced-motion support |
-| Order service | Node.js 22, Express, TypeScript, pg, ioredis, pino, prom-client, OpenTelemetry | Order validation, inventory reservation via W3C trace context, PostgreSQL persistence, Redis Streams event publishing, rate limiting, `/metrics`, structured JSON logs |
-| Inventory service | ASP.NET Core 8 (minimal APIs), Npgsql, prometheus-net, OpenTelemetry | Transactional stock reservation/release with idempotency, row-level locking, seed catalog, health probes, `/metrics`, OTLP traces |
-| Notification worker | Node.js 22, TypeScript, Redis Streams consumer groups | At-least-once processing, `XAUTOCLAIM` recovery of pending messages, notification history in Redis, Prometheus metrics, OTLP traces |
-| Data | PostgreSQL 16, Valkey 8 | StatefulSets with persistent volumes and probes; no secrets committed |
-| Delivery | Helm 3, GitLab CI/CD, Docker, K3s | Reusable chart, environment values, rolling updates, probes, HPA/PDB templates, NetworkPolicies, runtime secret generation |
-| Metrics | Prometheus Operator via kube-prometheus-stack, Alertmanager | ServiceMonitors, production rule set for availability, error ratios, p95 latency, stock, node memory and disk |
-| Traces | OpenTelemetry Collector, Jaeger, Tempo | Collector fans out OTLP traces to Jaeger (live UI) and Tempo (durable local store), both provisioned in Grafana |
-| Logs | Elasticsearch, Fluent Bit, Kibana | Fluent Bit tails CRI container logs, enriches with Kubernetes metadata, ships to `nexus-logs-*` indices |
-| Dashboards | Grafana | Default Kubernetes dashboards + custom **Nexus Platform — Operations Overview** dashboard and trace/log datasources |
+- **Polyglot microservices** — four independently built services:
+  - React 18 + TypeScript storefront with Framer Motion animations, live inventory/orders/stats and notification feed.
+  - Node.js 22 + Express + TypeScript order service with OpenTelemetry, Pino structured logs, Prometheus metrics, Zod validation and Redis Streams publishing.
+  - ASP.NET Core 8 minimal API inventory service with transactional row locking, idempotent reservations and compensating release.
+  - Node.js Redis Streams worker with consumer groups, `XAUTOCLAIM` recovery and notification history.
+- **Production-lean Kubernetes** — K3s with embedded etcd, Helm chart, probes (startup/readiness/liveness), resource requests/limits, rolling updates (`maxUnavailable: 0`), HPA/PDB templates, Pod Security `restricted`, NetworkPolicies and default-deny ingress.
+- **Full observability** — metrics with Prometheus Operator + Alertmanager, distributed tracing with OpenTelemetry Collector fan-out to Jaeger and Tempo, logs with EFK (Elasticsearch + Fluent Bit + Kibana), pre-provisioned Grafana and Kibana dashboards, log/trace correlation via trace IDs.
+- **Secrets hygiene** — no credentials, private keys or real server IPs in Git. Database credentials are generated on first install and preserved on upgrade; runtime credentials live outside the repo in `/root/nexus-runtime/credentials.txt` (mode 600).
+- **Two-node scaling option** — stateless app replicas and stateless observability pods can spread across nodes; stateful PVC pods stay on node-1. Includes a documented SSH Layer-3 tunnel workaround for providers that allow only web ports.
+- **Operations-ready** — backup/restore scripts (PostgreSQL, Valkey, etcd snapshot), health-check and end-to-end smoke scripts, failure-scenario matrix and runbooks.
+- **Reproducible disaster recovery** — a complete [from-zero recovery guide](docs/from-zero-recovery.md) to rebuild the platform on a brand-new server after deleting the old one.
 
 ---
 
@@ -48,46 +56,111 @@ It is designed to run on a constrained single node today and scale out to a mult
 flowchart LR
   User[Browser] -->|HTTP :80| Traefik[Traefik Ingress]
   Traefik -->|/| Frontend[React SPA<br/>nginx-unprivileged :8080]
-  Traefik -->|/api| OrderAPI[order-api<br/>Node.js :4001]
+  Traefik -->|/api/*| OrderAPI[order-api<br/>Node.js :4001]
   Traefik -->|/api/inventory| InventoryAPI[inventory-api<br/>ASP.NET Core :8080]
 
-  OrderAPI -->|SQL| Postgres[(PostgreSQL 16)]
+  OrderAPI -->|SQL| Postgres[(PostgreSQL 16<br/>StatefulSet + PVC)]
   OrderAPI -->|reserve / release<br/>W3C trace context| InventoryAPI
   InventoryAPI -->|SQL transactions| Postgres
-  OrderAPI -->|XADD nexus:orders| Redis[(Valkey 8)]
+  OrderAPI -->|XADD nexus:orders| Redis[(Valkey 8<br/>StatefulSet + PVC)]
   Worker[notification-worker] -->|XREADGROUP / XAUTOCLAIM| Redis
   Worker -->|LPUSH notifications| Redis
+  Traefik -->|/api/notifications| OrderAPI
+  Traefik -->|/api/stats| OrderAPI
 
   OrderAPI -. OTLP .-> OTel[OTel Collector]
   InventoryAPI -. OTLP .-> OTel
   Worker -. OTLP .-> OTel
-  OTel --> Jaeger[Jaeger UI]
-  OTel --> Tempo[Tempo]
+  OTel --> Jaeger[Jaeger UI<br/>live traces]
+  OTel --> Tempo[Tempo<br/>durable traces + PVC]
 
   Prometheus[Prometheus] -->|scrape /metrics| OrderAPI
   Prometheus -->|scrape /metrics| InventoryAPI
   Prometheus -->|scrape /metrics| Worker
+  Prometheus -->|node-exporter / kube-state-metrics| Kube[(Kubernetes API)]
+  Alertmanager --> Prometheus
   Grafana[Grafana] --> Prometheus
   Grafana --> Tempo
   Grafana --> Jaeger
   Grafana --> Elasticsearch
 
   FluentBit[Fluent Bit DaemonSet] -->|tail /var/log/containers| Pods[All pods]
-  FluentBit --> Elasticsearch[(Elasticsearch)]
-  Kibana[Kibana] --> Elasticsearch
+  FluentBit --> Elasticsearch[(Elasticsearch 8.17<br/>StatefulSet + PVC)]
+  Kibana[Kibana 8.17] --> Elasticsearch
+  Traefik --> Grafana
+  Traefik --> Prometheus
+  Traefik --> Alertmanager
+  Traefik --> Jaeger
+  Traefik --> Tempo
+  Traefik --> Kibana
 ```
 
-### Order flow
+### Reference lab topology
 
-1. The browser submits an order to `POST /api/orders`.
-2. `order-api` validates input and calls `inventory-api` (`POST /api/inventory/reserve`) with W3C trace headers.
-3. `inventory-api` opens a PostgreSQL transaction, checks idempotency by `order_id`, locks the product row, reserves stock, and records the reservation.
-4. `order-api` persists the confirmed order in PostgreSQL and publishes an event to the Redis Stream `nexus:orders`.
-5. `notification-worker` consumes the event through consumer group `notification-workers`, simulates/stores a notification in `nexus:notifications`, and records metrics. Unacknowledged messages are reclaimed after 60 seconds.
-6. A failure after reservation triggers a compensating `POST /api/inventory/release`.
-7. Every service emits Prometheus metrics, structured JSON logs, and distributed traces correlated by `trace_id`/`traceId`.
+| Node | Role | Workloads |
+| --- | --- | --- |
+| `node-1` | K3s server + embedded etcd, ingress, local-path storage | Traefik/ServiceLB, CoreDNS, local-path provisioner, metrics-server, one replica of each stateless Nexus service, PostgreSQL, Valkey, Elasticsearch, Prometheus/Grafana/Alertmanager/Tempo stateful pods |
+| `node-2` (optional) | K3s worker agent | One replica of each stateless Nexus service when `replicas=2`, plus stateless observability components (Jaeger, Kibana, OTel Collector, kube-state-metrics, Prometheus Operator) |
 
-See [docs/architecture.md](docs/architecture.md) for sequence diagrams and design details.
+Stateful pods bound to local-path PVCs stay on `node-1`. When the provider firewall blocks non-web ports, `node-2` joins over an SSH Layer-3 tunnel on TCP 443 (see [docs/runbooks/node-join.md](docs/runbooks/node-join.md)). The generic single-node installation needs none of that — both nodes are optional.
+
+---
+
+## Technology stack
+
+| Layer | Technology | Notes |
+| --- | --- | --- |
+| Frontend | React 18, TypeScript, Vite, Framer Motion, Lucide | Animated storefront, live stats, order modal, order table, notification activity feed, architecture overview, reduced-motion support |
+| Order API | Node.js 22, Express, TypeScript, pg, ioredis, Pino, prom-client, OpenTelemetry SDK | `/api/health`, `/api/inventory`, `/api/orders`, `/api/notifications`, `/api/stats`; rate limit 30 orders/min/IP; `/metrics` on `:4001` |
+| Inventory API | ASP.NET Core 8 (minimal APIs), Npgsql, prometheus-net, OpenTelemetry | Transactional stock reserve/release, idempotency by order ID, `SELECT ... FOR UPDATE`, `/health/*`, `/metrics`, OTLP gRPC |
+| Notification worker | Node.js 22, TypeScript, ioredis, OpenTelemetry SDK | Consumer group `notification-workers`, at-least-once processing, `XAUTOCLAIM` recovery, Prometheus metrics on `:9464` |
+| Data stores | PostgreSQL 16, Valkey 8 | StatefulSets with PVCs, probes, password auth for Valkey |
+| Ingress | K3s Traefik | Host-based routing, `<public-ip>.nip.io` works without real DNS |
+| Packaging | Helm 3.16+ | Reusable chart, production values, HPA/PDB/NetworkPolicy templates |
+| CI/CD | GitLab CI (`.gitlab-ci.yml`) | Validate → test → build/push → manual staging/production/observability deploy |
+| Metrics | kube-prometheus-stack (Prometheus Operator, Alertmanager, Grafana, node-exporter, kube-state-metrics) | ServiceMonitors, custom PrometheusRule alert set, Grafana operations dashboard |
+| Traces | OpenTelemetry Collector, Jaeger 1.62, Tempo 2.6.1 | Fan-out to Jaeger (live, in-memory) and Tempo (durable local PVC) |
+| Logs | Elasticsearch/Kibana 8.17.3, Fluent Bit 3.2.3 | CRI log tailing, Kubernetes metadata enrichment, daily `nexus-logs-YYYY.MM.DD` indices |
+| Cluster | K3s `v1.37.4+k3s1` | Embedded etcd on server, SQLite-free, local-path storage, ServiceLB |
+| OS tested | Ubuntu 24.04 LTS, Linux 6.8 | 4 vCPU / 8 GB single node baseline |
+
+---
+
+## Services and endpoints
+
+Replace `<BASE_DOMAIN>` with your base domain, for example `<NEW_PUBLIC_IP>.nip.io`.
+
+| Endpoint | URL | Notes |
+| --- | --- | --- |
+| Storefront | `http://nexus.<BASE_DOMAIN>` | React SPA through Traefik |
+| Order API health | `http://nexus.<BASE_DOMAIN>/api/health` | Checks PostgreSQL, Valkey and inventory-api |
+| Inventory catalog | `http://nexus.<BASE_DOMAIN>/api/inventory` | Seeded products with stock |
+| Create order | `POST http://nexus.<BASE_DOMAIN>/api/orders` | Body: `{productId, quantity, customerName, customerEmail}` |
+| Orders | `http://nexus.<BASE_DOMAIN>/api/orders?limit=20` | Newest first |
+| Notifications | `http://nexus.<BASE_DOMAIN>/api/notifications?limit=20` | Processed stream events |
+| Stats | `http://nexus.<BASE_DOMAIN>/api/stats` | Order/notification totals for the storefront |
+| Grafana | `http://grafana.<BASE_DOMAIN>` | Admin login; password in `/root/nexus-runtime/credentials.txt` |
+| Prometheus | `http://prometheus.<BASE_DOMAIN>` | No Traefik basic auth |
+| Alertmanager | `http://alertmanager.<BASE_DOMAIN>` | No Traefik basic auth; default `null` receiver |
+| Jaeger | `http://jaeger.<BASE_DOMAIN>` | Live trace UI |
+| Tempo | `http://tempo.<BASE_DOMAIN>` | API-only backend; `/ready`, `/api/echo`, `/api/search?limit=1` |
+| Kibana | `http://kibana.<BASE_DOMAIN>` | Pre-provisioned `Nexus Platform Logs` dashboard |
+
+> **Note:** Tempo is an API-only trace backend and returns `404` at `/`; that is expected. Use Jaeger or Grafana Explore with the provisioned Tempo data source to inspect traces. The observability UIs are HTTP-only and mostly unauthenticated in this lab profile — put them behind a firewall ACL, VPN, TLS and SSO before production exposure.
+
+---
+
+## Order flow
+
+1. Browser submits `POST /api/orders`.
+2. `order-api` validates with Zod and calls `inventory-api` (`POST /api/inventory/reserve`) with W3C trace headers.
+3. `inventory-api` opens a PostgreSQL transaction, checks idempotency by `order_id`, locks the product row with `SELECT ... FOR UPDATE`, reserves stock and records the reservation.
+4. `order-api` persists the confirmed order in PostgreSQL and publishes an event to Redis Stream `nexus:orders`.
+5. `notification-worker` consumes the event through consumer group `notification-workers`, stores the notification in `nexus:notifications`, records metrics, and recovers pending entries with `XAUTOCLAIM` after 60s.
+6. If persistence fails after reservation, `order-api` calls the compensating `POST /api/inventory/release`.
+7. Every service emits Prometheus metrics, structured JSON logs and distributed traces correlated by `trace_id` / `traceId`.
+
+Sequence diagrams and component details: [docs/architecture.md](docs/architecture.md).
 
 ---
 
@@ -95,163 +168,282 @@ See [docs/architecture.md](docs/architecture.md) for sequence diagrams and desig
 
 ```text
 .
-├── ansible/                      # Optional node preparation / join playbook (no credentials)
+├── ansible/                          # Optional node preparation/join playbook (no credentials)
 ├── applications/
-│   ├── frontend/                 # React + Vite storefront
-│   ├── order-api/                # Node.js/Express order service
-│   ├── inventory-api/            # ASP.NET Core inventory service
-│   └── notification-worker/      # Redis Streams worker
-├── docs/                         # Architecture, ADRs, runbooks, benchmarks, limitations
-├── helm/nexus-platform/          # Application Helm chart + production values
+│   ├── frontend/                     # React 18 + Vite + Framer Motion storefront
+│   ├── order-api/                    # Node.js 22 / Express / TypeScript order service
+│   ├── inventory-api/                # ASP.NET Core 8 inventory service
+│   └── notification-worker/          # Redis Streams notification worker
+├── docs/
+│   ├── from-zero-recovery.md         # Step-by-step rebuild on a brand-new server
+│   ├── architecture.md               # Components, sequences, design details
+│   ├── backup-recovery.md            # Backup/restore procedures and RPO/RTO
+│   ├── failure-scenarios.md          # Failure matrix and operator actions
+│   ├── observability.md              # Metrics, traces, logs, dashboards
+│   ├── security.md                   # Security controls and caveats
+│   ├── testing.md                    # Test matrix and resilience drills
+│   ├── benchmarks.md                 # Load-test methodology and results
+│   ├── ci-cd.md                      # GitLab pipeline documentation
+│   ├── adr/                          # Architecture decision records
+│   └── runbooks/                     # Node join/failure, rollback, observability recovery
+├── helm/nexus-platform/              # Application Helm chart + values-production.yaml
 ├── observability/
 │   ├── kube-prometheus-stack-values.yaml
-│   ├── namespace.yaml            # Observability namespace
-│   ├── prometheus/               # ServiceMonitors + PrometheusRule alerts
-│   ├── tempo/                    # Single-binary Tempo + PVC
-│   ├── jaeger/                   # Jaeger all-in-one (live UI)
-│   ├── otel-collector/           # Collector fan-out to Jaeger + Tempo
-│   ├── efk/                      # Elasticsearch, Kibana, Fluent Bit
-│   ├── grafana/                  # Datasources + Nexus dashboard ConfigMap
-│   └── ingress/                  # Protected UI ingresses
-├── scripts/                      # build/import/deploy/health/smoke/backup/restore/join
-├── tests/                        # End-to-end smoke test
-└── .gitlab-ci.yml                # Validate → test → build/push → deploy pipeline
+│   ├── namespace.yaml
+│   ├── prometheus/                   # ServiceMonitors + PrometheusRule alerts
+│   ├── tempo/                        # Single-binary Tempo + PVC
+│   ├── jaeger/                       # Jaeger all-in-one
+│   ├── otel-collector/               # Collector fan-out to Jaeger + Tempo
+│   ├── efk/                          # Elasticsearch, Kibana, Fluent Bit, Kibana dashboard NDJSON
+│   ├── grafana/                      # Datasources + Nexus dashboard ConfigMap
+│   └── ingress/                      # Observability UI ingresses
+├── scripts/                          # build/import/deploy/health/backup/restore/join helpers
+├── tests/                            # E2E smoke test + benchmark script
+└── .gitlab-ci.yml                    # Validate → test → build/push → deploy pipeline
 ```
 
 ---
 
-## Quick start
+## Quick start (fresh server)
+
+Full copy-paste instructions, including OS prerequisites, firewall, DNS, TLS, backup restore and troubleshooting, are in **[docs/from-zero-recovery.md](docs/from-zero-recovery.md)**. The short version:
 
 ### Prerequisites
 
-- A Linux host with K3s (these instructions target K3s `v1.37.4+k3s1`, embedded etcd), `kubectl`, Helm 3.16+, Docker, Node.js 22, .NET SDK 8, `jq`, `apache2-utils`, `openssl`.
-- Ports `80` and `443` reachable for Traefik. No real domain is required: the deployment scripts default to `<public-ip>.nip.io`.
+- Ubuntu 24.04 LTS (or similar) with **4+ vCPU, 8+ GB RAM, 75+ GB disk**.
+- Ports **80** and **443** reachable from the internet; root/sudo access; SSH key login.
+- Packages: `git`, `curl`, `jq`, `openssl`, `docker` (build engine), `helm` 3.16+, `kubectl` (bundled with K3s). Node.js 22 and .NET SDK 8 are only needed for local tests; Docker builds are multi-stage.
+- No domain required: `<PUBLIC_IP>.nip.io` is used by default.
 
-### 1. Bootstrap K3s (first control-plane node)
+### 1. Clone the repository
 
 ```bash
-curl -sfL https://get.k3s.io | INSTALL_K3S_EXEC="server" sh -s - \
-  --cluster-init \
-  --node-name node-1 \
-  --tls-san <PUBLIC_IP> \
-  --write-kubeconfig-mode 644 \
-  --secrets-encryption
+git clone git@github.com:yasharrezvani/nexus-platform-github.git /opt/nexus-platform
+cd /opt/nexus-platform
+```
 
-sudo sysctl -w vm.max_map_count=262144   # required by Elasticsearch
+### 2. Install K3s and generate runtime env
+
+```bash
+# Required for Elasticsearch
+sudo sysctl -w vm.max_map_count=262144
 echo 'vm.max_map_count=262144' | sudo tee /etc/sysctl.d/99-nexus.conf
+
+# Single-node K3s server with embedded etcd
+curl -sfL https://get.k3s.io | \
+  INSTALL_K3S_VERSION=v1.37.4+k3s1 \
+  INSTALL_K3S_EXEC="server --cluster-init --node-name node-1 --tls-san <PUBLIC_IP> --write-kubeconfig-mode 644 --secrets-encryption" \
+  sh -
+
+# Runtime environment outside Git (read automatically by scripts)
+export PUBLIC_IP="$(curl -4 -s https://ifconfig.me)"
+export BASE_DOMAIN="${PUBLIC_IP}.nip.io"
+sudo mkdir -p /root/nexus-runtime && sudo chmod 700 /root/nexus-runtime
+printf 'PUBLIC_IP=%s\nBASE_DOMAIN=%s\n' "${PUBLIC_IP}" "${BASE_DOMAIN}" \
+  | sudo tee /root/nexus-runtime/runtime.env >/dev/null
+sudo chmod 600 /root/nexus-runtime/runtime.env
 ```
 
-On K3s, the default kubeconfig is `/etc/rancher/k3s/k3s.yaml`. The scripts use `KUBECONFIG` when set, otherwise fall back to that file.
+On K3s the default kubeconfig is `/etc/rancher/k3s/k3s.yaml`; all scripts use `KUBECONFIG` when set, otherwise fall back to it.
 
-### 2. Build and import images
+### 3. Build and import application images
 
 ```bash
-scripts/build-images.sh                 # builds nexus/{frontend,order-api,inventory-api,notification-worker}:0.1.0
-sudo scripts/import-images.sh           # imports into K3s containerd namespace k8s.io
-# Multi-node cluster: also load into every worker (SSH targets, space-separated)
-sudo IMPORT_HOSTS="root@<NODE_2_SSH_ALIAS>" scripts/import-images.sh
+sudo scripts/build-images.sh          # builds nexus/{frontend,order-api,inventory-api,notification-worker}:0.1.0
+sudo scripts/import-images.sh         # imports into K3s containerd namespace k8s.io
 ```
 
-For a registry-backed workflow, set `REGISTRY_PREFIX=registry.example.com/nexus PUSH=true` and let CI publish images.
+For a registry workflow, set `REGISTRY_PREFIX=registry.example.com/nexus PUSH=true` and let CI publish images. For an additional node, see `IMPORT_HOSTS` below.
 
-### 3. Deploy the application
+### 4. Deploy the application
 
 ```bash
-export BASE_DOMAIN=203.0.113.10.nip.io   # or your real domain
-scripts/deploy-app.sh
+sudo scripts/deploy-app.sh            # reads BASE_DOMAIN from /root/nexus-runtime/runtime.env
 ```
 
-The script creates the `nexus` namespace (Pod Security `restricted`), installs/upgrades the Helm release with generated data credentials (kept outside Git on upgrades), and waits for all workloads. Credentials are stored in the Secret `nexus/nexus-data-credentials`; the chart preserves them across upgrades (`helm.sh/resource-policy: keep` + lookup).
+The script creates namespace `nexus` (Pod Security `restricted`), installs/upgrades the Helm release with generated data credentials preserved across upgrades, and waits for all workloads. Default `REPLICAS=2` with hostname topology spread; on a single node both replicas run on node-1.
 
-### 4. Deploy observability
+### 5. Deploy observability
 
 ```bash
-export BASE_DOMAIN=203.0.113.10.nip.io
-scripts/deploy-observability.sh
+sudo scripts/deploy-observability.sh
 ```
 
-This generates runtime UI credentials once and writes them **outside the repository** to `/root/nexus-runtime/credentials.txt` (mode `600`):
+This deploys kube-prometheus-stack, Tempo, Jaeger, OTel Collector, EFK, Grafana datasources/dashboard, ServiceMonitors, alert rules, public UI ingresses, and imports the Kibana data view + **Nexus Platform Logs** dashboard from `observability/efk/kibana-nexus-dashboard.ndjson`.
 
-- Grafana admin username/password
-- No basic-auth password: Grafana, Prometheus, Alertmanager, Jaeger, Tempo and Kibana are published without the Traefik basic-auth prompt; Grafana still requires its own admin login
+It generates the Grafana admin credential once at `/root/nexus-runtime/credentials.txt` (mode `600`). Observability UIs have no Traefik basic auth; Grafana keeps its own login.
 
-The script deploys kube-prometheus-stack, Tempo, Jaeger, OTel Collector, EFK, Grafana datasources/dashboard, ServiceMonitors, alert rules, and protected ingresses.
-
-### 5. Verify
+### 6. Verify
 
 ```bash
-export BASE_DOMAIN=203.0.113.10.nip.io
-BASE_URL="http://nexus.${BASE_DOMAIN}" tests/smoke.sh
-scripts/health-check.sh
+sudo BASE_URL="http://nexus.${BASE_DOMAIN}" tests/smoke.sh
+sudo scripts/health-check.sh
 ```
 
-Then open `http://nexus.<BASE_DOMAIN>` and dashboards at `grafana.<BASE_DOMAIN>` using the credentials file.
+Expected: all smoke tests pass; health check reports application workloads, app APIs and all six observability UIs healthy (`200`). Open `http://nexus.${BASE_DOMAIN}` and the dashboards listed in [Services and endpoints](#services-and-endpoints).
 
-### Make targets / scripts
+### Helper scripts
 
 | Script | Purpose |
 | --- | --- |
-| `scripts/build-images.sh` | Build all four application images |
-| `scripts/import-images.sh` | Import images into K3s containerd (optionally `IMPORT_HOSTS` for remote nodes) |
-| `scripts/deploy-app.sh` | Helm upgrade/install the app tier with replicas spread across nodes (`REPLICAS`, default 2) |
-| `scripts/deploy-observability.sh` | Deploy the full observability stack with runtime credentials |
-| `scripts/health-check.sh` | Check workloads, app APIs and protected UIs |
-| `scripts/smoke-test.sh` | Run the end-to-end smoke test |
-| `scripts/backup.sh` / `scripts/restore.sh` | PostgreSQL, Valkey and etcd backup / restore |
+| `scripts/build-images.sh` | Build all four application images locally (`REGISTRY_PREFIX`, `TAG`, `PLATFORM`, `PUSH`) |
+| `scripts/import-images.sh` | Import images into K3s containerd; set `IMPORT_HOSTS="root@node-2"` for extra nodes |
+| `scripts/deploy-app.sh` | Helm upgrade/install the app tier (`REPLICAS`, default 2; topology spread enabled) |
+| `scripts/deploy-observability.sh` | Deploy the observability stack, ingresses, Grafana config and Kibana objects |
+| `scripts/health-check.sh` | Check rollouts, app APIs and observability UIs |
+| `scripts/smoke-test.sh` / `tests/smoke.sh` | End-to-end functional test against the live ingress |
+| `scripts/backup.sh` / `scripts/restore.sh` | PostgreSQL, Valkey and etcd backup / PostgreSQL restore |
 | `scripts/join-node.sh` | Join an additional K3s node (`NODE_ROLE=agent` or `server`; optional `FLANNEL_IFACE`) |
+| `tests/benchmark.sh` | ApacheBench benchmark suite |
 
 ---
 
-## CI/CD
+## Rebuild from zero / new-server recovery
 
-`.gitlab-ci.yml` defines four stages:
+If the current server is deleted or lost, follow the complete guide: **[docs/from-zero-recovery.md](docs/from-zero-recovery.md)**.
 
-1. **validate** – `helm lint` (default + production values) and `helm template` sanity checks.
-2. **test** – `order-api` unit tests + build, `notification-worker` build, frontend typecheck + production build, `inventory-api` restore + build.
-3. **build** – Docker-in-Docker multi-service build, push `:<short-sha>` to the GitLab Container Registry, also `:latest` on the default branch.
-4. **deploy** – manual `staging` and `production` Helm upgrades using a `KUBECONFIG` File variable, running rollout status checks; a separate manual `observability` job.
+### Before deleting or migrating the old server
 
-Required GitLab CI/CD variables (never commit):
+```bash
+# 1. Create fresh backups and copy them OFF-HOST (scp/rsync/object storage)
+sudo BACKUP_DIR=/var/backups/nexus scripts/backup.sh
+# Backups include PostgreSQL dump, Valkey snapshot and etcd snapshot.
+# Save /root/nexus-runtime/credentials.txt separately in a password manager.
+```
 
-- `KUBE_CONFIG` – file variable containing target kubeconfig
-- `STAGING_BASE_DOMAIN`, `PRODUCTION_BASE_DOMAIN`
-- `IMAGE_PULL_SECRET` – optional registry pull secret name in the target namespace
-- `OBSERVABILITY_CREDENTIALS` – optional contents of the runtime credentials file for the observability job
+Save off-host:
 
-See [docs/ci-cd.md](docs/ci-cd.md).
+- `/var/backups/nexus/postgres-*.sql.gz` — orders, products, reservations
+- `/var/backups/nexus/redis-*.tar.gz` — streams/notifications (optional)
+- `/root/nexus-runtime/credentials.txt` — Grafana admin password
+- Any custom TLS certificates / secrets, if used
+
+### On the new server (short version)
+
+1. Provision Ubuntu 24.04 with **4 vCPU / 8 GB RAM / 75+ GB disk**; allow inbound TCP **22, 80, 443** (and outbound 80/443/DNS/NTP).
+2. Install prerequisites (Docker, Helm, jq, openssl, git, curl) and `vm.max_map_count=262144`.
+3. Install K3s with `--cluster-init --secrets-encryption` (`node-1`, `--tls-san <NEW_PUBLIC_IP>`).
+4. Clone this repository to `/opt/nexus-platform`.
+5. Write `/root/nexus-runtime/runtime.env` with `PUBLIC_IP=<NEW_PUBLIC_IP>` and `BASE_DOMAIN=<NEW_PUBLIC_IP>.nip.io` (or your real domain).
+6. Run `scripts/build-images.sh` and `scripts/import-images.sh`.
+7. Run `scripts/deploy-app.sh`.
+8. If you have a PostgreSQL backup, copy it to the new server and run `scripts/restore.sh /path/to/postgres-<UTC>.sql.gz`. For a clean install, the inventory API seeds the product catalog automatically.
+9. Run `scripts/deploy-observability.sh`.
+10. Verify with `BASE_URL=http://nexus.<BASE_DOMAIN> tests/smoke.sh` and `scripts/health-check.sh`.
+11. Re-point DNS (if using a custom domain) to the new server IP and, if needed, enable TLS.
+
+**Fresh install vs restore:** For a clean demo, skip step 8 and let the app seed itself. For disaster recovery with preserved orders, restore PostgreSQL from the dump. An etcd snapshot restore is only needed if you must recover old Kubernetes objects; on a new host with a new IP, redeploying from Git + restoring PostgreSQL is simpler and safer (see [docs/backup-recovery.md](docs/backup-recovery.md)).
+
+---
+
+## Configuration reference
+
+### Environment variables used by scripts
+
+| Variable | Default | Used by | Meaning |
+| --- | --- | --- | --- |
+| `PUBLIC_IP` | empty | deploy scripts, health check | Public IP used to derive `<ip>.nip.io` when `BASE_DOMAIN` is unset |
+| `BASE_DOMAIN` | `<PUBLIC_IP>.nip.io` or `example.com` | deploy scripts, health check | Base domain for app and observability hosts |
+| `APP_HOST` | `nexus.<BASE_DOMAIN>` | `deploy-app.sh` | Application ingress hostname |
+| `TAG` | `0.1.0` | build/import/deploy | Image tag |
+| `REGISTRY_PREFIX` | `nexus` | build/import/deploy | Image registry/organization prefix |
+| `REPLICAS` | `2` | `deploy-app.sh` | Replicas per stateless service |
+| `IMPORT_HOSTS` | empty | `import-images.sh` | Space-separated SSH targets for extra nodes (e.g. `root@node-2`) |
+| `KUBECONFIG` | `/etc/rancher/k3s/k3s.yaml` if readable | all Kubernetes scripts | Kubeconfig path |
+| `RUNTIME_DIR` | `/root/nexus-runtime` | deploy/health scripts | Runtime env + credentials directory |
+| `BACKUP_DIR` | `/var/backups/nexus` | `backup.sh` | Local backup directory (mode 700) |
+| `RETENTION_DAYS` | `14` | `backup.sh` | Prune `.gz` backups older than this |
+| `NAMESPACE` | `nexus` | app scripts | Application namespace |
+| `RELEASE` | `nexus-platform` | `deploy-app.sh` | Helm release name |
+| `TIMEOUT` | `8m` / `10m` | deploy scripts | Rollout timeout |
+| `PROM_STACK_VERSION` | `96.9.1` | `deploy-observability.sh` | kube-prometheus-stack chart version |
+| `FLANNEL_IFACE` | empty | `join-node.sh` | Optional Flannel interface for tunnel/VPN joins |
+
+### Helm values (selected)
+
+- `global.imageRegistry`, `frontend/orderApi/inventoryApi/notificationWorker.image.tag`
+- `replicas`, `autoscaling.enabled`, `resources`, `podDisruptionBudget.enabled`, `spreadAcrossNodes`
+- `ingress.host`, `ingress.tls.enabled`, `ingress.tls.secretName`
+- `postgres.storage`, `redis.storage`, `credentials.existingSecret`
+- `networkPolicies.enabled`
+
+`helm/nexus-platform/values-production.yaml` shows production overrides: external data Secret, 2 replicas + HPA, larger storage and resource limits. No secrets belong in values files.
+
+---
+
+## Multi-node K3s and workload placement
+
+The cluster is initialised with embedded etcd. For a second node used as compute capacity, join it as a **worker agent** (two etcd servers do not tolerate a failure; quorum is 2/2):
+
+```bash
+# Normal path: provider firewall allows node-to-node K3s/Flannel ports
+SERVER_URL=https://<NODE_1_IP>:6443 \
+NODE_IP=<NODE_2_IP> \
+NODE_ROLE=agent \
+NODE_TOKEN="$(sudo cat /var/lib/rancher/k3s/server/node-token)" \
+sudo -E scripts/join-node.sh
+
+# Load locally built images into the new node
+sudo IMPORT_HOSTS="root@<NODE_2_SSH>" scripts/import-images.sh
+```
+
+If the provider firewall allows only web ports (TCP 80/443), use the documented **SSH Layer-3 tunnel on TCP 443** approach in [docs/runbooks/node-join.md](docs/runbooks/node-join.md), including policy routing, SNAT, Flannel VXLAN over `tun0`, ServiceLB placement labels and verification steps.
+
+### Balancing workloads
+
+- The four stateless Nexus services run with `replicas: 2` and `topologySpreadConstraints` (`kubernetes.io/hostname`, `maxSkew: 1`, `whenUnsatisfiable: ScheduleAnyway`), keeping one replica per node when both are healthy.
+- Stateless observability pods (Jaeger, Kibana, OTel Collector, kube-state-metrics, Prometheus Operator) can be scheduled on node-2; deleting their pods lets the scheduler place them there when node-2 has capacity.
+- Stateful pods with local-path PVCs (PostgreSQL, Valkey, Prometheus, Alertmanager, Grafana, Elasticsearch, Tempo) and Traefik/ServiceLB stay on node-1 because their volumes/ingress are node-1-local. Migrate to replicated storage before expecting stateful failover.
+- On nodes where SSH runs on port 443, disable ServiceLB (`kubectl label node <node> svccontroller.k3s.cattle.io/enablelb=false`) so `svclb-traefik` does not take hostPort 443.
 
 ---
 
 ## Observability
 
+All six public UIs are exposed through Traefik without basic auth; Grafana requires its own admin login.
+
 ### Metrics and alerting
 
-- **Prometheus** scrapes kube-prometheus-stack defaults, node-exporter, kube-state-metrics and Nexus services via ServiceMonitors (`order-api`, `inventory-api`, `notification-worker`, `otel-collector`).
-- **Nexus Platform — Operations Overview** Grafana dashboard covers order throughput, failures, p95 latency, HTTP routes, reservation outcomes, notification pipeline, stock levels, order value percentiles and node memory.
-- **Alert rules** (`observability/prometheus/rules.yaml`) cover:
-  - service scrape targets down (`order-api`, `inventory-api`, `notification-worker`, `otel-collector`);
+- **Prometheus Operator** (kube-prometheus-stack) scrapes Kubernetes defaults, node-exporter, kube-state-metrics and Nexus services via ServiceMonitors (`order-api`, `inventory-api`, `notification-worker`, `otel-collector`).
+- **Nexus Platform — Operations Overview** Grafana dashboard: order throughput, failures, p95 latency, HTTP routes, reservation outcomes, notification pipeline, stock levels, order value percentiles and node memory.
+- **Alert rules** (`observability/prometheus/rules.yaml`):
+  - scrape target down for `order-api`, `inventory-api`, `notification-worker`, `otel-collector`;
   - order-api 5xx ratio > 5% and create-order p95 > 1s;
   - elevated order failures and inventory reservation error ratio;
   - notification processing failures;
-  - low stock per product (<= 5 units for 10 minutes);
+  - low stock per product (≤ 5 units for 10 minutes);
   - node memory > 90% and root filesystem > 85%.
-- Alertmanager runs with a `null` receiver by default so the stack does not send spam; wire email/Slack/PagerDuty receivers in `kube-prometheus-stack-values.yaml` when integrations exist.
-- Prometheus retention: `3d` / `3GB`; Alertmanager: `72h`; Grafana/Grafana PVC: `2Gi`; Prometheus PVC: `5Gi`.
+- Alertmanager uses a `null` receiver by default; wire email/Slack/PagerDuty receivers in `observability/kube-prometheus-stack-values.yaml`.
+- Retention: Prometheus `3d` / `3GB`, Alertmanager `72h`, Grafana PVC `2Gi`, Prometheus PVC `5Gi`.
 
 ### Traces
 
-- `order-api`, `inventory-api` and `notification-worker` export OTLP to `otel-collector.observability.svc.cluster.local` (`:4318` HTTP for Node services, `:4317` gRPC for .NET).
+- `order-api`, `inventory-api` and `notification-worker` export OTLP to `otel-collector.observability.svc.cluster.local` (`:4318` HTTP for Node.js, `:4317` gRPC for .NET).
 - The collector applies memory limiting + batching and fans out to **Jaeger** (live, in-memory, 10k traces) and **Tempo** (durable local PVC, 24h block retention).
-- Grafana is provisioned with Tempo and Jaeger datasources; Tempo is configured with trace-to-logs links into Elasticsearch.
+- Grafana is provisioned with Jaeger and Tempo data sources; Tempo has trace-to-logs links into Elasticsearch.
+- View traces: **Jaeger UI** at `http://jaeger.<BASE_DOMAIN>` or **Grafana → Explore → Tempo**.
 
 ### Logs (EFK)
 
-- **Fluent Bit** DaemonSet tails `/var/log/containers/*.log` with the CRI parser, enriches records with Kubernetes metadata (`kubernetes` filter, `Merge_Log On`), adds `cluster=nexus-platform`, and writes daily indices `nexus-logs-YYYY.MM.DD` to Elasticsearch.
-- **Elasticsearch** 8.17.3 single-node StatefulSet, 512m heap, 4Gi PVC, cluster-internal ClusterIP (security disabled inside the cluster only).
-- **Kibana** 8.17.3 exposed through Traefik without basic auth and pre-provisioned with the `nexus-logs-*` data view and **Nexus Platform Logs** dashboard (also pre-provisioned as a Grafana Elasticsearch datasource).
-- Fluent Bit keeps a file-system buffer under `/var/lib/nexus/fluent-bit` for short Elasticsearch outages.
+- **Fluent Bit** DaemonSet tails `/var/log/containers/*.log` with the CRI parser, enriches records with Kubernetes metadata, adds `cluster=nexus-platform`, and writes daily indices `nexus-logs-YYYY.MM.DD` to Elasticsearch. It buffers to the filesystem under `/var/lib/nexus/fluent-bit` during Elasticsearch outages.
+- **Elasticsearch** 8.17.3 single-node StatefulSet (512m heap, 4Gi PVC, ClusterIP only, security disabled inside cluster).
+- **Kibana** 8.17.3 is pre-provisioned with the `nexus-logs-*` data view, the `Nexus recent logs` saved search and the **Nexus Platform Logs** dashboard. The definition is in `observability/efk/kibana-nexus-dashboard.ndjson` and imported automatically by `scripts/deploy-observability.sh`.
 
-See [docs/observability.md](docs/observability.md).
+See [docs/observability.md](docs/observability.md) for queries, verification commands and troubleshooting.
+
+---
+
+## Security
+
+- **Pod Security Admission:** `nexus` namespace enforces `restricted`; all app pods run non-root, drop all capabilities, disable privilege escalation, use `RuntimeDefault` seccomp and mostly read-only root filesystems with `emptyDir` mounts.
+- **NetworkPolicies:** default deny ingress in `nexus`; explicit allow rules for Traefik → web services, order-api → inventory-api, observability → metrics ports, apps → PostgreSQL, order-api/worker → Redis.
+- **Secrets:** no credentials, private keys or runtime files in Git. Data credentials are generated at install time and preserved on upgrade; runtime credentials live in `/root/nexus-runtime/credentials.txt` (mode 600). `.gitignore` excludes env files, `node_modules`, build artifacts, dumps and runtime dirs.
+- **UI exposure:** Grafana has its own admin login; Prometheus, Alertmanager, Jaeger, Tempo and Kibana have no password. Restrict these by firewall/IP allowlist or add SSO/OIDC before internet exposure. Elasticsearch is ClusterIP-only.
+- **Application hardening:** Helmet headers, 32 kB JSON body limit, Zod validation, order rate limiting, parameterized SQL, idempotent reservations, correlation IDs, structured logs without sensitive payloads.
+- **Rotation:** rotate Grafana/admin and data credentials before public exposure; enable TLS (`ingress.tls.enabled=true`) with a real domain and cert-manager or a pre-created TLS Secret.
+- **Supply chain:** images pinned to explicit tags; CI tests before build. Address the `.NET` `NU1902` OpenTelemetry exporter advisory by upgrading packages in a maintenance change.
+
+See [docs/security.md](docs/security.md).
 
 ---
 
@@ -259,135 +451,148 @@ See [docs/observability.md](docs/observability.md).
 
 | Test | Command | Scope |
 | --- | --- | --- |
-| Unit tests | `cd applications/order-api && npm test` | Validation, money rounding, limit parsing |
-| Build checks | `npm run build` in Node projects; `npm run typecheck` + build in frontend; `dotnet build` in inventory-api | Type safety and production bundles |
+| Unit tests | `cd applications/order-api && npm test` | Validation, money rounding, limit parsing (9 tests) |
+| Build checks | `npm run build` in Node projects; `npm run typecheck && npm run build` in frontend; `dotnet build applications/inventory-api/InventoryApi.csproj -c Release` | Type safety and production bundles |
 | Helm validation | `helm lint helm/nexus-platform`; `helm template ...` | Chart rendering |
-| Smoke test | `BASE_URL=http://nexus.<domain> tests/smoke.sh` | Frontend, health, inventory, order creation, stock decrement, notification consumption, stats |
-| Health check | `scripts/health-check.sh` | Workloads, app APIs, observability UIs and auth enforcement |
-| Failure drills | See [docs/testing.md](docs/testing.md) | Pod deletion, database dependency failure, rate limiting, rollback |
+| Smoke E2E | `BASE_URL=http://nexus.<BASE_DOMAIN> tests/smoke.sh` | Frontend, health, inventory, order creation, stock decrement, notification consumption, stats |
+| Health check | `scripts/health-check.sh` | Rollouts, app APIs and all observability UIs |
+| Benchmarks | `tests/benchmark.sh` | Throughput/latency via ApacheBench |
+| Failure drills | See [docs/testing.md](docs/testing.md) | Pod deletion, dependency failure, rate limiting, rollback |
 
----
-
-## Failure scenarios and recovery
-
-| Scenario | Detection | Expected behavior | Recovery |
-| --- | --- | --- | --- |
-| `order-api` pod dies | Readiness fails, `NexusOrderApiDown`, 5xx/latency | Deployment restarts pod; Service stops routing to unready pod | Automatic; check logs/traces; `kubectl rollout restart` if stuck |
-| `inventory-api` unavailable | `/api/health` reports `inventoryApi: down`; order API returns `503 inventory_unavailable`; no stock is changed | Orders fail closed without partial reservations | Restart pod; verify PostgreSQL; redeploy previous image if regression |
-| PostgreSQL down | `order-api` `/api/health` and readiness fail; order/inventory 5xx | Pods stay running but not ready; no data loss on PVC; StatefulSet restarts | Restore PVC/snapshot using backup/restore runbook |
-| Valkey down | readiness fails, notification queue unavailable | Order creation does not confirm without queuing; Redis StatefulSet restarts and reloads AOF | Automatic restart; restore AOF if volume lost |
-| `notification-worker` down | `NexusNotificationWorkerDown`, pending stream grows | Events remain in `nexus:orders`; no lost orders | Worker restarts and consumes backlog; pending entries reclaimed via `XAUTOCLAIM` |
-| Inventory reservation race | Transaction uses `SELECT ... FOR UPDATE` + idempotency by order id | Stock never oversold; duplicate order requests are idempotent | N/A |
-| Traffic spike | Rate limit 30 orders/min per IP; HPA templates available | Excess requests receive `429 rate_limited` | Scale replicas on multi-node cluster |
-| Bad release | Smoke/health checks fail after deploy | Rolling update with `maxUnavailable: 0`; previous ReplicaSet remains | `helm rollback nexus-platform <revision>` or runbook |
-| Disk pressure | `NexusNodeDiskPressure`, ES/Prometheus retention bounds | Alerts fire before disk full | Prune old backups/logs, expand disk, tune retention |
-| Node-1 failure | API, etcd, ingress and local-path stateful volumes on node-1 unavailable | Platform offline; node-2 loses its API tunnel | Restore node-1; if lost, rebuild and restore etcd + PostgreSQL/Valkey backups; add etcd members and replicated storage for HA |
-| Node-2 failure | Worker pods on node-2 become unreachable; tunnel reconnects automatically | Stateless replicas keep serving from node-1; node-2 pods reschedule on recovery if resources allow | Check SSH tunnel, node-2 `k3s-agent`, Flannel/VXLAN and `scripts/health-check.sh` |
-
-Detailed procedures: [docs/runbooks/](docs/runbooks/) and [docs/failure-scenarios.md](docs/failure-scenarios.md).
-
----
-
-## Backup and recovery
-
-`scripts/backup.sh` creates timestamped backups in `/var/backups/nexus` (mode 700):
-
-- PostgreSQL logical dump (`pg_dump --clean --if-exists`, gzip);
-- Valkey data snapshot (`BGSAVE` + tar of `/data`);
-- K3s etcd snapshot (`k3s etcd-snapshot save`) on server nodes.
-
-Retention defaults to 14 days. Backups deliberately do **not** contain Kubernetes Secrets or the runtime credentials file; store `/root/nexus-runtime/credentials.txt` (and any external secret manager copy) separately.
-
-Restore PostgreSQL with `scripts/restore.sh <dump.sql.gz>`, which applies the dump with `ON_ERROR_STOP=1` and restarts the application deployments to clear pooled connections. Full procedures, including etcd restore and disaster recovery, are in [docs/backup-recovery.md](docs/backup-recovery.md).
-
----
-
-## Scaling out and joining nodes
-
-The cluster was initialised with embedded etcd so additional server nodes can join without downtime:
-
-```bash
-# Normal path: on the first server, allow the new node on TCP 6443, 2379-2380, 10250 and UDP 8472.
-SERVER_URL=https://<FIRST_SERVER_IP>:6443 \
-NODE_IP=<NEW_NODE_IP> \
-NODE_ROLE=agent \
-NODE_TOKEN="$(sudo cat /var/lib/rancher/k3s/server/node-token)" \
-sudo -E scripts/join-node.sh
-
-# After the join, load the locally built app images into the new node:
-sudo IMPORT_HOSTS="root@<NODE_2_SSH_ALIAS>" scripts/import-images.sh
-```
-
-Use `NODE_ROLE=server` instead of `agent` only when adding an etcd/control-plane member
-(with TCP 2379-2380 open both ways). See [docs/runbooks/node-join.md](docs/runbooks/node-join.md)
-for firewall rules, the web-only egress (SSH tunnel) procedure, and verification.
-
-> **Current state:** node-2 is joined as a **worker agent** (`Ready`) over an SSH Layer-3
-> tunnel on TCP 443 because both nodes are behind provider firewalls that filter non-web
-> ports. The tunnel carries the K3s API, Flannel VXLAN and pod traffic; details and caveats
-> are in the node-join runbook. Node-2 is not a control-plane/etcd member.
-
-### Workload placement
-
-The four stateless Nexus services run with `replicas: 2` and `topologySpreadConstraints`
-(`kubernetes.io/hostname`, `maxSkew: 1`, `whenUnsatisfiable: ScheduleAnyway`), keeping one
-replica on each node. Stateless observability components (Jaeger, Kibana, OTel Collector,
-kube-state-metrics, Prometheus Operator) can also be scheduled on node-2. Stateful pods
-bound to local-path PVCs (PostgreSQL, Valkey, Prometheus, Alertmanager, Grafana,
-Elasticsearch, Tempo) and Traefik/ServiceLB remain on node-1 because their volumes/ingress
-are node-1-local. ServiceLB is explicitly disabled on node-2 (`svccontroller.k3s.cattle.io/enablelb=false`)
-so it does not take hostPort 443 from node-2's SSH daemon. Move stateful workloads to
-replicated storage before expecting them to fail over. PDBs render automatically with
-multiple replicas.
-
----
-
-## Security
-
-- **Pod Security Admission**: `nexus` namespace enforces `restricted`; all app pods run non-root, drop all capabilities, disable privilege escalation, use `RuntimeDefault` seccomp, and most use read-only root filesystems with emptyDir mounts.
-- **NetworkPolicies**: default deny ingress in `nexus`; explicit allow rules for Traefik → web services, order-api → inventory-api, observability → metrics ports, apps → PostgreSQL, order-api/worker → Redis.
-- **Secrets**: no credentials in Git. Data credentials are generated at install time and preserved on upgrade; observability UI credentials are generated once into `/root/nexus-runtime` (mode 600). `.gitignore` excludes env files, runtime dirs, dumps and build outputs.
-- **UI protection**: Grafana requires its own admin login; Prometheus, Alertmanager, Jaeger, Tempo and Kibana are exposed without Traefik basic auth (the basic-auth Middleware and password were removed). `health-check.sh` verifies each UI returns `200`.
-- **Application hardening**: Helmet headers, JSON body limit, zod validation, order rate limiting, parameterized SQL, idempotent reservations, correlation IDs, structured logs without sensitive payloads.
-- **Rotation**: rotate the node-2 password shared in chat, Kubernetes data credentials and Grafana/admin passwords before exposing dashboards publicly. Enable TLS (`ingress.tls.enabled=true`) with a real domain and cert-manager or pre-created TLS secret.
-- **Supply chain**: images are pinned to explicit tags; CI tests before build; the `.NET` OpenTelemetry exporter warning should be addressed by bumping package versions in a maintenance PR.
-
-See [docs/security.md](docs/security.md).
+The smoke test creates real orders and decrements stock; use it against a lab or reset the PostgreSQL volume to re-seed.
 
 ---
 
 ## Benchmarks
 
-Measured on the single-node environment (4 vCPU, 8 GB RAM, K3s embedded etcd, local-path SSD-backed volumes) after the observability stack was running. See [docs/benchmarks.md](docs/benchmarks.md) for the methodology and raw numbers, including order creation latency, catalog reads, dashboard ingest and resource usage.
+Measured on the single-node environment (4 vCPU, 8 GB RAM, K3s embedded etcd, local-path SSD-backed volumes) with the full observability stack running. Full methodology and raw notes: [docs/benchmarks.md](docs/benchmarks.md).
 
-Summary (details in the benchmark document):
+| Endpoint | Throughput | Mean | p95 |
+| --- | ---: | ---: | ---: |
+| `GET /` (frontend) | 1381 req/s | 14.5 ms | 49 ms |
+| `GET /api/inventory` | 483 req/s | 41.4 ms | 84 ms |
+| `GET /api/orders?limit=12` | 117 req/s | 170.5 ms | 379 ms |
+| `GET /api/health` | 80 req/s | 125.3 ms | 284 ms |
+| `POST /api/orders` (rate-limited) | 31 req/s | 64.5 ms/request | 148 ms |
 
-- Functional smoke test: all checks passed (frontend, health, inventory, order, stock decrement, notification processing, stats).
-- Resource footprint is bounded by explicit requests/limits; the platform fits in an 8 GB node with headroom.
-- Single-node throughput is limited by the one PostgreSQL instance and 1 replica per service; values-production.yaml enables 2 replicas + HPA for staging/production clusters.
+The full stack fits in 8 GB with ~2.4 GiB free after the benchmark; Elasticsearch and Kibana are the largest memory consumers. Re-run `tests/benchmark.sh` on your hardware — these are lab measurements, not capacity guarantees.
 
-> Do not expect the numbers in `docs/benchmarks.md` to be reproduced on different hardware; re-run the load commands on your own cluster.
+---
+
+## Backup and recovery
+
+`scripts/backup.sh` creates timestamped backups in `/var/backups/nexus` (mode 700), pruning files older than `RETENTION_DAYS` (14 by default):
+
+- PostgreSQL logical dump (`pg_dump --clean --if-exists --format=plain | gzip -9`);
+- Valkey snapshot (`BGSAVE` + tar of `/data`);
+- K3s etcd snapshot (`k3s etcd-snapshot save`) on server nodes.
+
+Backups intentionally do **not** contain Kubernetes Secrets or `/root/nexus-runtime/credentials.txt`; store those in a password manager/secret vault. Copy backups off-host (object storage or rsync to another region) and encrypt them if they contain real customer data.
+
+Restore PostgreSQL with `scripts/restore.sh <dump.sql.gz>`; full Valkey, etcd and disaster-recovery procedures are in [docs/backup-recovery.md](docs/backup-recovery.md).
+
+### Golden rule for server replacement
+
+1. Keep this GitHub repository as the source of truth for infrastructure and code.
+2. Keep off-host copies of PostgreSQL dumps and `/root/nexus-runtime/credentials.txt`.
+3. On a new server, follow [docs/from-zero-recovery.md](docs/from-zero-recovery.md). A fresh deployment takes roughly 15–30 minutes depending on image build speed.
+
+---
+
+## Failure scenarios
+
+| Scenario | Detection | Expected behavior | Recovery |
+| --- | --- | --- | --- |
+| `order-api` pod dies | Readiness fails, `NexusOrderApiDown`, 5xx/latency | Deployment restarts pod; Service stops routing to unready pod | Automatic; check logs/traces; `kubectl rollout restart` if stuck |
+| `inventory-api` unavailable | `/api/health` reports `inventoryApi: down`; orders return `503 inventory_unavailable`; no stock change | Orders fail closed without partial reservations | Restart pod; verify PostgreSQL; rollback if regression |
+| PostgreSQL down | `/api/health` and readiness fail; order/inventory 5xx | Pods stay running but not ready; PVC data intact; StatefulSet restarts | Restore PVC/snapshot using backup/restore runbook |
+| Valkey down | Readiness fails, notification queue unavailable | Order creation does not confirm without queuing; Valkey restarts and reloads AOF | Automatic restart; restore AOF if volume lost |
+| `notification-worker` down | `NexusNotificationWorkerDown`, pending stream grows | Events remain in `nexus:orders`; no lost orders | Worker restarts and consumes backlog; pending entries reclaimed via `XAUTOCLAIM` |
+| Inventory reservation race | Transaction uses `SELECT ... FOR UPDATE` + idempotency | Stock never oversold; duplicate requests idempotent | N/A |
+| Traffic spike | Rate limit 30 orders/min/IP; HPA templates | Excess requests receive `429 rate_limited` | Scale replicas on multi-node cluster |
+| Bad release | Smoke/health checks fail | Rolling update with `maxUnavailable: 0`; previous ReplicaSet retained | `helm rollback nexus-platform <revision>` or runbook |
+| Disk pressure | `NexusNodeDiskPressure`, ES/Prometheus retention bounds | Alerts fire before disk full | Prune old backups/logs, expand disk, tune retention |
+| Node-1 failure | API, etcd, ingress and local-path stateful volumes unavailable | Platform offline; node-2 loses its API tunnel | Restore node-1; if lost, rebuild per from-zero guide and restore PostgreSQL/Valkey; add etcd members + replicated storage for HA |
+| Node-2 failure | Worker pods on node-2 unreachable; tunnel reconnects | Stateless replicas keep serving from node-1; node-2 pods reschedule on recovery if capacity allows | Check SSH tunnel, node-2 `k3s-agent`, Flannel/VXLAN and `scripts/health-check.sh` |
+
+Detailed procedures: [docs/failure-scenarios.md](docs/failure-scenarios.md) and [docs/runbooks/](docs/runbooks/).
+
+---
+
+## CI/CD
+
+The repository includes `.gitlab-ci.yml` with four stages:
+
+1. **validate** — `helm lint` (default + production values) and `helm template` sanity checks.
+2. **test** — `order-api` unit tests + build, `notification-worker` build, frontend typecheck + production build, `inventory-api` restore + build.
+3. **build** — Docker-in-Docker multi-service build, push `:<short-sha>` to GitLab Container Registry, also `:latest` on the default branch.
+4. **deploy** — manual `staging` and `production` Helm upgrades using a `KUBECONFIG` File variable with rollout checks; separate manual `observability` job.
+
+Required GitLab CI/CD variables (never commit): `KUBE_CONFIG`, `STAGING_BASE_DOMAIN`, `PRODUCTION_BASE_DOMAIN`, optional `IMAGE_PULL_SECRET`, optional `OBSERVABILITY_CREDENTIALS`.
+
+The pipeline was validated locally (lint/template/build/test/scripts/YAML parsing and local K3s import) but has not been executed against a GitLab runner because no runner/registry credentials were available in the lab environment. On GitHub, the source and documentation are hosted here; GitLab CI remains the reference pipeline, and local scripts are the primary deployment path.
+
+See [docs/ci-cd.md](docs/ci-cd.md).
+
+---
+
+## Troubleshooting and FAQ
+
+| Symptom | Likely cause / fix |
+| --- | --- |
+| `403` / `404` on ingress or wrong site | Hostname typo — use `<name>.<BASE_DOMAIN>`; for nip.io include **`.nip.io`**, e.g. `jaeger.<IP>.nip.io` |
+| `ErrImagePull` / `ImagePullBackOff` | Local images not imported on that node. Run `scripts/import-images.sh`, or `IMPORT_HOSTS="root@node-2" scripts/import-images.sh` |
+| Pods `Pending` after adding node-2 | Node may lack images, resources, or taints; check `kubectl describe pod` and `kubectl top nodes` |
+| `kubectl logs/exec` returns 502 for node-2 pods | Node-2 remotedialer cannot reach the API server; check tunnel/policy routing and restart `k3s-agent` |
+| Elasticsearch CrashLoopBackOff | `vm.max_map_count` not persisted; set `sysctl -w vm.max_map_count=262144` |
+| Grafana login fails / "Unknown error" | Basic auth was removed; log in with the Grafana admin password in `/root/nexus-runtime/credentials.txt`. Clear stale cookies or hard-refresh; check no duplicate Grafana ingress exists |
+| Tempo URL returns 404 | Expected — Tempo is API-only. Use `/ready`, `/api/echo`, `/api/search?limit=1` or Jaeger/Grafana Explore |
+| Kibana has no dashboard | Re-import `observability/efk/kibana-nexus-dashboard.ndjson` (or re-run `deploy-observability.sh`); verify `nexus-logs-*` index exists in Elasticsearch |
+| Smoke test fails `health` | Wait for rollouts; check `kubectl -n nexus get pods`, `kubectl -n nexus logs deploy/order-api`; verify PostgreSQL and Valkey pods Ready |
+| Ingress points to wrong service / Traefik "service not found" | Avoid duplicate Ingresses for the same host. `kubectl -n observability get ingress` should show one per host; Grafana/Prometheus/Alertmanager are owned by kube-prometheus-stack, only Jaeger/Tempo/Kibana by `observability/ingress/ingress.yaml` |
+| Grafana dashboard empty | Check Prometheus targets in Grafana/Prometheus and time range; verify ServiceMonitors are applied |
+| Logs missing in Kibana | Check Elasticsearch index `nexus-logs-*` and Fluent Bit pod logs; node-2 Fluent Bit needs API reachability |
+| SSH to node-2 breaks after cluster operations | `svclb-traefik` may have bound hostPort 443; label node-2 `svccontroller.k3s.cattle.io/enablelb=false` and node-1 `true` |
+| Lost Grafana password | Read `/root/nexus-runtime/credentials.txt`; to reset, set a new `GRAFANA_ADMIN_PASSWORD` and re-run `deploy-observability.sh`, or update via Helm |
+
+More runbooks: [node join](docs/runbooks/node-join.md), [node failure](docs/runbooks/node-failure.md), [observability recovery](docs/runbooks/observability-recovery.md), [application rollback](docs/runbooks/application-rollback.md).
+
+---
+
+## Skills demonstrated
+
+This project is intended as a DevOps/platform-engineering portfolio piece and demonstrates:
+
+- Kubernetes (K3s) cluster bootstrap, multi-node scheduling, topology spread, taints/firewall/network troubleshooting.
+- Container build and local registry-free image distribution with containerd/ctr.
+- Helm chart authoring (values, probes, security contexts, HPA/PDB, NetworkPolicies, TLS scaffolding).
+- Polyglot microservices (React/TypeScript, Node.js, ASP.NET Core) with distributed tracing, structured logging and Prometheus metrics.
+- Observability engineering: Prometheus Operator, ServiceMonitors, alert rules, Grafana dashboards/datasources, OpenTelemetry Collector, Jaeger, Tempo, Elasticsearch/Fluent Bit/Kibana.
+- Reliability engineering: health checks, smoke tests, failure drills, backup/restore, runbooks and disaster-recovery automation.
+- Security: secrets outside Git, Pod Security `restricted`, NetworkPolicies, non-root/read-only containers, input validation, rate limiting.
+- CI/CD design: GitLab pipeline with validation, tests, Docker builds and manual deployment jobs.
 
 ---
 
 ## Limitations and trade-offs
 
-- **Two-node topology, node-1 retains state**: node-2 is joined as a worker agent over an SSH tunnel because provider firewalls allow only web ports; node-1 remains the single control-plane/etcd server and hosts all local-path stateful volumes plus ingress. Losing node-1 takes the platform offline and node-2 loses its tunnel; losing node-2 leaves node-1 serving while stateless replicas resume on node-1 if capacity permits.
-- **Web-only egress workaround**: node-2 joins through an SSH Layer-3 tunnel on TCP 443 with policy routing, SNAT and API/Flannel marks. It works but is a single point of failure for node-2; allow the K3s/Flannel ports in the provider firewall or use WireGuard/Tailscale for production.
-- **No GitLab/GitHub project or runner**: `.gitlab-ci.yml` was authored and validated structurally, but real pipeline execution, registry push and cluster deployment from GitLab require credentials and a runner that were not available.
-- **TLS**: ingresses are HTTP because no real domain/certificate was provided. Both app and observability charts support TLS via values.
-- **UI security**: only Grafana has its own login; Prometheus, Alertmanager, Jaeger, Tempo and Kibana are reachable without a password, and Kibana/Elasticsearch security is disabled inside the cluster. Restrict these UIs by firewall/ingress ACL and add SSO/OIDC plus Elastic security for internet-exposed production.
-- **Storage**: local-path volumes are node-bound; no replication or Longhorn/Ceph. Backups are logical/etcd snapshots; no cross-region replication.
-- **Messaging**: Redis Streams was chosen over Kafka/RabbitMQ for the 8 GB footprint. It offers at-least-once delivery but no long-term retention or multi-broker HA here.
-- **Tracing**: Jaeger is in-memory (live debugging); Tempo on local-path is the durable store with 24h retention. Extend to object storage for longer retention.
-- **Observability cost**: kube-prometheus-stack + EFK consumes roughly half the node's RAM; on larger clusters use dedicated nodes and tune retention.
-- **No service mesh / GitOps controller**: intentionally omitted to fit resources and keep the stack approachable. Helm + GitLab CI manages deployments; Argo CD/Flux can be layered later.
-- **Rate limiting** is in-memory per `order-api` replica; with multiple replicas use a shared Redis-backed limiter or ingress rate limiting.
+- **Two-node topology, node-1 retains state:** node-1 is the only K3s server/etcd member and hosts all local-path stateful volumes plus ingress. Losing node-1 takes the platform offline and node-2 loses its tunnel; losing node-2 leaves node-1 serving while stateless replicas can resume there. Add two more server nodes and replicated storage for real HA.
+- **Web-only egress tunnel (lab environment):** both nodes were behind provider firewalls allowing only web ports, so node-2 joins through an SSH Layer-3 tunnel on TCP 443 with policy routing, SNAT and API/Flannel marks. This is a single point of failure for node-2; allow the K3s/Flannel ports or use WireGuard/Tailscale for production.
+- **Local-path storage:** PVCs are tied to node-1; stateful pods cannot reschedule and keep data. Migrate to Longhorn/Ceph/managed block storage for multi-node stateful scheduling.
+- **No real GitLab runner/registry execution:** `.gitlab-ci.yml` is structurally validated and local builds/tests pass, but a live pipeline/registry run needs a runner and credentials.
+- **TLS:** ingresses are HTTP in this lab because no real domain/certificate was provisioned. Both app and observability charts support TLS values; add cert-manager/Let's Encrypt for production.
+- **UI security:** only Grafana has its own login; other observability UIs are reachable without a password and Elasticsearch/Kibana security is disabled inside the cluster. Add SSO/OIDC, Elastic security and network restrictions before public exposure.
+- **Messaging:** Redis Streams was chosen over Kafka/RabbitMQ for the 8 GB footprint. It offers at-least-once delivery but no long-term retention or multi-broker HA here.
+- **Tracing:** Jaeger is in-memory (live debugging); Tempo uses local-path with 24h retention. Extend to object storage for longer retention.
+- **Resource footprint:** kube-prometheus-stack + EFK uses roughly half of the 8 GB node; on larger clusters use dedicated nodes and tune retention.
+- **No service mesh/GitOps controller:** intentionally omitted to fit resources; Helm + CI manages deployments. Argo CD/Flux can be layered later.
+- **Rate limiting** is in-memory per `order-api` replica; use a shared Redis-backed limiter or ingress rate limiting for multi-replica production.
 
 ---
 
 ## Documentation index
 
+- [Rebuild from zero / new-server recovery](docs/from-zero-recovery.md)
 - [Architecture](docs/architecture.md)
 - [Observability](docs/observability.md)
 - [CI/CD](docs/ci-cd.md)

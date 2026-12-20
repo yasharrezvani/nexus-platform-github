@@ -18,7 +18,7 @@
 ## Observability
 
 - **Elasticsearch single node** with security disabled and 512 MB heap: adequate for lab/small production traffic, but no replicas/shards HA, no ILM policy yet (indices grow until manual cleanup; monitor disk alert). Fluent Bit daily indices `nexus-logs-*` can be pruned with curator/ILM.
-- **Kibana data view not auto-created**: create `nexus-logs-*` data view once in Kibana (Grafana ES datasource is pre-provisioned).
+- **Kibana provisioning depends on import success**: the `nexus-logs-*` data view, saved search and **Nexus Platform Logs** dashboard are imported by `scripts/deploy-observability.sh` from `observability/efk/kibana-nexus-dashboard.ndjson`; if Kibana is not ready during deployment the script prints a warning and the NDJSON must be imported manually (see [observability.md](observability.md)).
 - **Jaeger in-memory** (10k traces) is for live debugging; Tempo is durable with 24h retention and local-path storage. No long-term object storage backend.
 - **Alertmanager `null` receiver**: alerts fire and are visible in the UI but no external notifications until receivers are configured.
 - **Prometheus 3d / 3GB retention** keeps the footprint small; longer-term metrics need remote write (Thanos/Mimir/managed Prometheus).
@@ -27,8 +27,8 @@
 
 ## Application
 
-- **Throughput** is bounded on one node by a single PostgreSQL, single Redis, and one replica per service by default. `values-production.yaml` enables 2+ replicas and HPAs for multi-node clusters.
-- **In-memory rate limiter** is per-replica; replicas behind a service can each allow 30 orders/min. Use ingress-level rate limiting or a Redis-backed limiter when scaling.
+- **Throughput** is bounded on one node by a single PostgreSQL, a single Redis and co-located replicas. The chart defaults to `replicas=2` with hostname topology spread, so adding nodes spreads stateless services without changing the chart; `values-production.yaml` adds 2+ replicas and HPAs for multi-node clusters.
+- **In-memory rate limiter** is per-replica; each `order-api` replica allows 30 orders/min, so two replicas behind a Service allow up to 60. Use ingress-level rate limiting or a Redis-backed limiter when scaling.
 - **Notification delivery is simulated**: the worker records notifications in Redis/logs/metrics rather than sending real email/SMS/push. No dead-letter queue beyond pending-entry reclaim; repeated failures are logged and retried via XAUTOCLAIM.
 - **CSP disabled** on Express responses (frontend served by nginx separately); add security headers/CSP at ingress for internet-facing production.
 - **Frontend tests**: typecheck/build and live smoke tests exist, but no automated component/browser test suite (Playwright/Vitest) yet.

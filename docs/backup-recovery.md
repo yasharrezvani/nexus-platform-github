@@ -59,7 +59,7 @@ kubectl -n nexus delete pvc data-redis-0
 # Re-apply chart (recreates StatefulSet + PVC)
 helm -n nexus upgrade nexus-platform helm/nexus-platform --reuse-values
 # Wait for redis-0 to be created, then copy backup into /data
-kubectl -n nexus cp redis-<UTC>.tar.gz redis-0:/tmp/redis-backup.tar.gz
+kubectl -n nexus cp /var/backups/nexus/redis-<UTC>.tar.gz redis-0:/tmp/redis-backup.tar.gz
 kubectl -n nexus exec redis-0 -- sh -c 'tar -xzf /tmp/redis-backup.tar.gz -C /data'
 kubectl -n nexus delete pod redis-0
 kubectl -n nexus scale deploy/order-api --replicas=1
@@ -82,12 +82,14 @@ For a multi-server cluster, restore the snapshot on one server with `--cluster-r
 
 ## Full disaster recovery (new host)
 
+> **Step-by-step new-server guide:** [from-zero-recovery.md](from-zero-recovery.md) walks through every command for provisioning a brand-new server, rebuilding K3s, importing images, deploying the app and observability stack, restoring backups and verifying the result. The summary below is the recovery runbook checklist.
+
 1. Provision a Linux host with the same prerequisites and Docker/Helm/kubectl.
 2. Install K3s `--cluster-init --secrets-encryption`, persist `vm.max_map_count`.
-3. Clone this repository.
+3. Clone this repository (from GitHub; see the from-zero guide).
 4. Copy runtime credentials and `/var/backups/nexus` from secure storage.
 5. Build and import images (`scripts/build-images.sh`, `scripts/import-images.sh`).
-6. Deploy the app (`scripts/deploy-app.sh`). If restoring existing data credentials, create `nexus/nexus-data-credentials` Secret first from the saved values or use `credentials.existingSecret` — otherwise a new password is generated and old dumps still restore (they contain table data, not roles).
+6. Deploy the app (`scripts/deploy-app.sh`). The chart generates a fresh `nexus/nexus-data-credentials` Secret; PostgreSQL dumps contain table data and can be restored with the new credentials. If you also need the old Grafana password, restore `/root/nexus-runtime/credentials.txt` before running `deploy-observability.sh`.
 7. Restore PostgreSQL, then Valkey if needed.
 8. Deploy observability (`scripts/deploy-observability.sh`) and ingest verification.
 9. Run smoke and health checks.
