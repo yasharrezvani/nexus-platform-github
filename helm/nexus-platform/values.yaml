@@ -1,0 +1,189 @@
+# Default values for nexus-platform. Override per environment with -f values-production.yaml.
+# No production secrets belong in this file.
+
+nameOverride: ""
+fullnameOverride: ""
+
+global:
+  # Image registry/organization prefix. Images render as <prefix>/<component>:<tag>.
+  # Local K3s imports use "nexus"; CI overrides with the GitLab registry path.
+  imageRegistry: "nexus"
+  imagePullSecrets: []
+  imagePullPolicy: IfNotPresent
+  environment: production
+  otel:
+    # OpenTelemetry Collector endpoints (observability namespace).
+    httpEndpoint: http://otel-collector.observability.svc.cluster.local:4318
+    grpcEndpoint: http://otel-collector.observability.svc.cluster.local:4317
+
+# Use an existing Secret containing POSTGRES_PASSWORD and REDIS_PASSWORD.
+# When empty, the chart creates nexus-data-credentials and preserves generated values on upgrade.
+credentials:
+  existingSecret: ""
+
+postgres:
+  enabled: true
+  image: postgres:16-alpine
+  auth:
+    username: nexus
+    database: nexus
+    # Leave empty to generate a random password on first install (reused on upgrade via lookup).
+    password: ""
+  storage: 5Gi
+  storageClassName: ""
+  resources:
+    requests:
+      cpu: 100m
+      memory: 192Mi
+    limits:
+      cpu: 500m
+      memory: 512Mi
+
+redis:
+  enabled: true
+  image: valkey/valkey:8.0-alpine
+  auth:
+    # Leave empty to generate a random password on first install (reused on upgrade via lookup).
+    password: ""
+  storage: 1Gi
+  storageClassName: ""
+  resources:
+    requests:
+      cpu: 50m
+      memory: 48Mi
+    limits:
+      cpu: 250m
+      memory: 192Mi
+
+frontend:
+  enabled: true
+  image:
+    repository: frontend
+    tag: "0.1.0"
+  replicas: 1
+  containerPort: 8080
+  service:
+    type: ClusterIP
+    port: 8080
+  resources:
+    requests:
+      cpu: 20m
+      memory: 32Mi
+    limits:
+      cpu: 200m
+      memory: 128Mi
+  autoscaling:
+    enabled: false
+    minReplicas: 2
+    maxReplicas: 5
+    targetCPUUtilizationPercentage: 70
+  podDisruptionBudget:
+    enabled: true
+    minAvailable: 1
+  nodeSelector: {}
+  tolerations: []
+  affinity: {}
+
+orderApi:
+  enabled: true
+  image:
+    repository: order-api
+    tag: "0.1.0"
+  replicas: 1
+  containerPort: 4001
+  service:
+    type: ClusterIP
+    port: 4001
+  resources:
+    requests:
+      cpu: 50m
+      memory: 96Mi
+    limits:
+      cpu: 500m
+      memory: 320Mi
+  autoscaling:
+    enabled: false
+    minReplicas: 2
+    maxReplicas: 6
+    targetCPUUtilizationPercentage: 70
+  podDisruptionBudget:
+    enabled: true
+    minAvailable: 1
+  nodeSelector: {}
+  tolerations: []
+  affinity: {}
+
+inventoryApi:
+  enabled: true
+  image:
+    repository: inventory-api
+    tag: "0.1.0"
+  replicas: 1
+  containerPort: 8080
+  service:
+    type: ClusterIP
+    port: 8080
+  resources:
+    requests:
+      cpu: 75m
+      memory: 128Mi
+    limits:
+      cpu: 750m
+      memory: 448Mi
+  autoscaling:
+    enabled: false
+    minReplicas: 2
+    maxReplicas: 6
+    targetCPUUtilizationPercentage: 70
+  podDisruptionBudget:
+    enabled: true
+    minAvailable: 1
+  nodeSelector: {}
+  tolerations: []
+  affinity: {}
+
+notificationWorker:
+  enabled: true
+  image:
+    repository: notification-worker
+    tag: "0.1.0"
+  replicas: 1
+  containerPort: 9464
+  service:
+    type: ClusterIP
+    port: 9464
+  resources:
+    requests:
+      cpu: 30m
+      memory: 64Mi
+    limits:
+      cpu: 300m
+      memory: 192Mi
+  autoscaling:
+    enabled: false
+    minReplicas: 2
+    maxReplicas: 4
+    targetCPUUtilizationPercentage: 75
+  podDisruptionBudget:
+    enabled: true
+    minAvailable: 1
+  nodeSelector: {}
+  tolerations: []
+  affinity: {}
+
+ingress:
+  enabled: true
+  className: traefik
+  annotations: {}
+  host: nexus.example.com
+  tls:
+    enabled: false
+    secretName: nexus-tls
+
+networkPolicies:
+  enabled: true
+  # Namespaces allowed to reach public-facing services (Traefik lives in kube-system on k3s).
+  ingressNamespaces:
+    - kube-system
+  # Namespace where Prometheus scrapes service metrics.
+  monitoringNamespace: observability

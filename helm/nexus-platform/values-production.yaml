@@ -1,0 +1,101 @@
+# Environment-specific production overrides for the Nexus Platform chart.
+# Placeholder hostnames are replaced by the deployment pipeline or runtime --set flags.
+# Never put real secrets in this file.
+
+global:
+  environment: production
+  imagePullPolicy: IfNotPresent
+
+# Reference a pre-created Kubernetes Secret in production instead of chart-generated creds:
+#   kubectl -n nexus create secret generic nexus-data-credentials \
+#     --from-literal=POSTGRES_USER=nexus --from-literal=POSTGRES_DB=nexus \
+#     --from-literal=POSTGRES_PASSWORD='...' --from-literal=REDIS_PASSWORD='...'
+credentials:
+  existingSecret: nexus-data-credentials
+
+postgres:
+  storage: 20Gi
+  resources:
+    requests:
+      cpu: 250m
+      memory: 384Mi
+    limits:
+      cpu: 1000m
+      memory: 1Gi
+
+redis:
+  storage: 2Gi
+  resources:
+    requests:
+      cpu: 100m
+      memory: 64Mi
+    limits:
+      cpu: 500m
+      memory: 256Mi
+
+frontend:
+  replicas: 2
+  autoscaling:
+    enabled: true
+    minReplicas: 2
+    maxReplicas: 4
+    targetCPUUtilizationPercentage: 70
+  resources:
+    requests:
+      cpu: 30m
+      memory: 48Mi
+    limits:
+      cpu: 300m
+      memory: 192Mi
+
+orderApi:
+  replicas: 2
+  autoscaling:
+    enabled: true
+    minReplicas: 2
+    maxReplicas: 4
+    targetCPUUtilizationPercentage: 70
+  resources:
+    requests:
+      cpu: 100m
+      memory: 128Mi
+    limits:
+      cpu: 750m
+      memory: 384Mi
+
+inventoryApi:
+  replicas: 2
+  autoscaling:
+    enabled: true
+    minReplicas: 2
+    maxReplicas: 4
+    targetCPUUtilizationPercentage: 70
+  resources:
+    requests:
+      cpu: 150m
+      memory: 192Mi
+    limits:
+      cpu: 1000m
+      memory: 512Mi
+
+notificationWorker:
+  replicas: 2
+  autoscaling:
+    enabled: true
+    minReplicas: 2
+    maxReplicas: 4
+    targetCPUUtilizationPercentage: 75
+  resources:
+    requests:
+      cpu: 50m
+      memory: 80Mi
+    limits:
+      cpu: 400m
+      memory: 224Mi
+
+ingress:
+  host: nexus.example.com
+  tls:
+    enabled: false
+    # Set enabled=true and provide a TLS secret when a real domain + cert are available.
+    secretName: nexus-tls

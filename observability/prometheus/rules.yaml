@@ -1,0 +1,181 @@
+# Production-style alert rules for the Nexus Platform golden signals.
+# The ServiceMonitors set jobLabel to app.kubernetes.io/name, so jobs are "order-api",
+# "inventory-api" and "notification-worker" in the nexus namespace.
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: nexus-platform-alerts
+  namespace: observability
+  labels:
+    app.kubernetes.io/part-of: nexus-platform
+    nexus.io/monitor: "true"
+spec:
+  groups:
+    - name: nexus.availability
+      interval: 30s
+      rules:
+        - alert: NexusOrderApiDown
+          expr: up{namespace="nexus", job="order-api"} == 0
+          for: 2m
+          labels:
+            severity: critical
+            team: nexus
+            service: order-api
+          annotations:
+            summary: "order-api is not being scraped"
+            description: "Prometheus cannot scrape order-api for 2 minutes. Orders cannot be placed while this persists."
+            runbook_url: "https://gitlab.com/nexus-platform/nexus-platform/-/blob/main/docs/runbooks/application-rollback.md"
+
+        - alert: NexusInventoryApiDown
+          expr: up{namespace="nexus", job="inventory-api"} == 0
+          for: 2m
+          labels:
+            severity: critical
+            team: nexus
+            service: inventory-api
+          annotations:
+            summary: "inventory-api is not being scraped"
+            description: "Prometheus cannot scrape inventory-api for 2 minutes. Stock cannot be reserved."
+            runbook_url: "https://gitlab.com/nexus-platform/nexus-platform/-/blob/main/docs/runbooks/node-failure.md"
+
+        - alert: NexusNotificationWorkerDown
+          expr: up{namespace="nexus", job="notification-worker"} == 0
+          for: 3m
+          labels:
+            severity: warning
+            team: nexus
+            service: notification-worker
+          annotations:
+            summary: "notification-worker is not being scraped"
+            description: "Confirmation events will accumulate in Redis Streams until the worker recovers."
+
+        - alert: NexusOtelCollectorDown
+          expr: up{namespace="observability", job="otel-collector"} == 0
+          for: 3m
+          labels:
+            severity: warning
+            team: nexus
+            service: otel-collector
+          annotations:
+            summary: "OpenTelemetry Collector is not being scraped"
+            description: "Traces are no longer reaching Jaeger and Tempo."
+
+    - name: nexus.golden-signals
+      interval: 30s
+      rules:
+        - alert: NexusOrderApiHighErrorRate
+          expr: |
+            (
+              sum(rate(nexus_order_api_http_request_duration_seconds_count{status_code=~"5.."}[5m]))
+              /
+              clamp_min(sum(rate(nexus_order_api_http_request_duration_seconds_count[5m])), 0.001)
+            ) > 0.05
+            and
+            sum(rate(nexus_order_api_http_request_duration_seconds_count[5m])) > 0.05
+          for: 5m
+          labels:
+            severity: critical
+            team: nexus
+            service: order-api
+          annotations:
+            summary: "order-api 5xx ratio above 5%"
+            description: "More than 5% of order-api requests are failing with 5xx responses for 5 minutes (current: {{ $value | humanizePercentage }})."
+
+        - alert: NexusOrderApiHighLatency
+          expr: |
+            histogram_quantile(
+              0.95,
+              sum by (le) (rate(nexus_order_api_http_request_duration_seconds_bucket{route="/api/orders", method="POST"}[5m]))
+            ) > 1
+            and
+            sum(rate(nexus_order_api_http_request_duration_seconds_count{route="/api/orders", method="POST"}[5m])) > 0.05
+          for: 5m
+          labels:
+            severity: warning
+            team: nexus
+            service: order-api
+          annotations:
+            summary: "order-api create-order p95 latency above 1s"
+            description: "The p95 latency of POST /api/orders has exceeded 1 second for 5 minutes (current: {{ $value | humanizeDuration }})."
+
+        - alert: NexusOrderFailuresElevated
+          expr: sum(rate(nexus_orders_failed_total[5m])) > 0.2
+          for: 5m
+          labels:
+            severity: warning
+            team: nexus
+            service: order-api
+          annotations:
+            summary: "Order failures are elevated"
+            description: "order-api is rejecting or failing more than 0.2 orders per second (current: {{ $value | humanize }} /s). Check inventory stock and dependencies."
+
+        - alert: NexusInventoryReservationErrors
+          expr: |
+            (
+              sum(rate(nexus_inventory_reservations_total{result="error"}[5m]))
+              /
+              clamp_min(sum(rate(nexus_inventory_reservations_total[5m])), 0.001)
+            ) > 0.05
+            and
+            sum(rate(nexus_inventory_reservations_total[5m])) > 0.05
+          for: 5m
+          labels:
+            severity: critical
+            team: nexus
+            service: inventory-api
+          annotations:
+            summary: "inventory-api reservation error ratio above 5%"
+            description: "Inventory reservation transactions are failing (current: {{ $value | humanizePercentage }}). Check PostgreSQL connectivity and locks."
+
+        - alert: NexusNotificationFailures
+          expr: sum(rate(nexus_notifications_processed_total{result="failed"}[5m])) > 0
+          for: 5m
+          labels:
+            severity: warning
+            team: nexus
+            service: notification-worker
+          annotations:
+            summary: "Notification worker is failing to process messages"
+            description: "Messages remain pending in Redis Streams and will be reclaimed automatically after 60 seconds; investigate the worker logs."
+
+    - name: nexus.capacity
+      interval: 30s
+      rules:
+        - alert: NexusLowStock
+          expr: min by (product, sku) (nexus_inventory_available_units) <= 5
+          for: 10m
+          labels:
+            severity: info
+            team: nexus
+            service: inventory-api
+          annotations:
+            summary: "Low stock for {{ $labels.product }}"
+            description: "{{ $labels.product }} ({{ $labels.sku }}) has {{ $value }} units available."
+
+        - alert: NexusNodeMemoryPressure
+          expr: |
+            (
+              1 - (node_memory_MemAvailable_bytes / node_memory_MemTotal_bytes)
+            ) > 0.9
+          for: 10m
+          labels:
+            severity: warning
+            team: nexus
+            service: node
+          annotations:
+            summary: "Node memory utilization above 90%"
+            description: "Available memory on {{ $labels.instance }} has been below 10% for 10 minutes. The single-node profile has limited headroom."
+
+        - alert: NexusNodeDiskPressure
+          expr: |
+            (
+              1 - (node_filesystem_avail_bytes{mountpoint="/", fstype!~"tmpfs|overlay"} / node_filesystem_size_bytes{mountpoint="/", fstype!~"tmpfs|overlay"})
+            ) > 0.85
+          for: 15m
+          labels:
+            severity: warning
+            team: nexus
+            service: node
+          annotations:
+            summary: "Node root filesystem is more than 85% full"
+            description: "Disk usage on {{ $labels.instance }} is above 85%. Check Prometheus/Elasticsearch retention and image garbage collection."

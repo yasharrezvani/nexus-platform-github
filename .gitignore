@@ -1,0 +1,30 @@
+# Dependencies and build output
+node_modules/
+dist/
+bin/
+obj/
+out/
+
+# Local runtime secrets and generated artifacts
+.env
+.env.*
+!.env.example
+.runtime/
+*.log
+*.sql.gz
+*.tar.gz
+coverage/
+.vite/
+
+# Local tooling
+.idea/
+.vscode/
+.DS_Store
+*.swp
+
+# Helm
+helm/nexus-platform/charts/
+*.tgz
+
+# TypeScript incremental build info
+*.tsbuildinfo

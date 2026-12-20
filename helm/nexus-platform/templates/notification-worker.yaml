@@ -1,0 +1,126 @@
+{{- if .Values.notificationWorker.enabled }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: notification-worker
+  labels:
+    {{- include "nexus.labels" . | nindent 4 }}
+    app.kubernetes.io/name: notification-worker
+    app.kubernetes.io/component: worker
+spec:
+  {{- if not .Values.notificationWorker.autoscaling.enabled }}
+  replicas: {{ .Values.notificationWorker.replicas }}
+  {{- end }}
+  revisionHistoryLimit: 3
+  minReadySeconds: 5
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 0
+      maxSurge: 1
+  selector:
+    matchLabels:
+      {{- include "nexus.selectorLabels" (dict "root" . "name" "notification-worker") | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "nexus.selectorLabels" (dict "root" . "name" "notification-worker") | nindent 8 }}
+        app.kubernetes.io/component: worker
+        app.kubernetes.io/part-of: nexus-platform
+    spec:
+      serviceAccountName: nexus-notification-worker
+      automountServiceAccountToken: false
+      {{- include "nexus.imagePullSecrets" . | nindent 6 }}
+      terminationGracePeriodSeconds: 30
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        fsGroup: 1000
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: notification-worker
+          image: {{ include "nexus.image" (dict "root" . "image" .Values.notificationWorker.image) }}
+          imagePullPolicy: {{ .Values.global.imagePullPolicy }}
+          ports:
+            - name: metrics
+              containerPort: {{ .Values.notificationWorker.containerPort }}
+              protocol: TCP
+          env:
+            - name: METRICS_PORT
+              value: {{ .Values.notificationWorker.containerPort | quote }}
+            - name: DEPLOYMENT_ENVIRONMENT
+              value: {{ .Values.global.environment | quote }}
+            - name: APP_VERSION
+              value: {{ .Chart.AppVersion | quote }}
+            - name: REDIS_HOST
+              value: redis
+            - name: REDIS_PORT
+              value: "6379"
+            - name: REDIS_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "nexus.credentialsSecretName" . }}
+                  key: REDIS_PASSWORD
+            - name: ORDERS_STREAM
+              value: nexus:orders
+            - name: NOTIFICATIONS_LIST
+              value: nexus:notifications
+            - name: CONSUMER_GROUP
+              value: notification-workers
+            - name: CONSUMER_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
+            - name: OTEL_EXPORTER_OTLP_ENDPOINT
+              value: {{ .Values.global.otel.httpEndpoint | quote }}
+            - name: NODE_OPTIONS
+              value: --max-old-space-size=160
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          startupProbe:
+            httpGet:
+              path: /health/live
+              port: metrics
+            periodSeconds: 2
+            failureThreshold: 30
+          readinessProbe:
+            httpGet:
+              path: /health/ready
+              port: metrics
+            periodSeconds: 10
+            timeoutSeconds: 3
+            failureThreshold: 3
+          livenessProbe:
+            httpGet:
+              path: /health/live
+              port: metrics
+            periodSeconds: 15
+            timeoutSeconds: 3
+            failureThreshold: 3
+          resources:
+            {{- toYaml .Values.notificationWorker.resources | nindent 12 }}
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: tmp
+          emptyDir:
+            sizeLimit: 32Mi
+      {{- with .Values.notificationWorker.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.notificationWorker.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.notificationWorker.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+{{- end }}

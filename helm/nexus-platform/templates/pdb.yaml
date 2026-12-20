@@ -1,0 +1,25 @@
+{{- $components := list
+  (dict "name" "frontend" "key" "frontend")
+  (dict "name" "order-api" "key" "orderApi")
+  (dict "name" "inventory-api" "key" "inventoryApi")
+  (dict "name" "notification-worker" "key" "notificationWorker") }}
+{{- range $component := $components }}
+{{- $cfg := index $.Values $component.key }}
+{{- $multiReplica := or (gt (int $cfg.replicas) 1) (and $cfg.autoscaling.enabled (gt (int $cfg.autoscaling.minReplicas) 1)) }}
+{{- if and $cfg.enabled $cfg.podDisruptionBudget.enabled $multiReplica }}
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: {{ $component.name }}
+  labels:
+    {{- include "nexus.labels" $ | nindent 4 }}
+    app.kubernetes.io/name: {{ $component.name }}
+    app.kubernetes.io/component: availability
+spec:
+  minAvailable: {{ $cfg.podDisruptionBudget.minAvailable }}
+  selector:
+    matchLabels:
+      {{- include "nexus.selectorLabels" (dict "root" $ "name" $component.name) | nindent 6 }}
+---
+{{- end }}
+{{- end }}

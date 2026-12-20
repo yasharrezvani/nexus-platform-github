@@ -1,0 +1,94 @@
+# ServiceMonitors for the Nexus Platform services. Applied after kube-prometheus-stack CRDs exist.
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: nexus-order-api
+  namespace: observability
+  labels:
+    app.kubernetes.io/part-of: nexus-platform
+    nexus.io/monitor: "true"
+spec:
+  jobLabel: app.kubernetes.io/name
+  namespaceSelector:
+    matchNames:
+      - nexus
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: order-api
+      nexus.io/metrics: "true"
+  endpoints:
+    - port: http
+      path: /metrics
+      interval: 15s
+      scrapeTimeout: 10s
+      honorLabels: false
+---
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: nexus-inventory-api
+  namespace: observability
+  labels:
+    app.kubernetes.io/part-of: nexus-platform
+    nexus.io/monitor: "true"
+spec:
+  jobLabel: app.kubernetes.io/name
+  namespaceSelector:
+    matchNames:
+      - nexus
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: inventory-api
+      nexus.io/metrics: "true"
+  endpoints:
+    - port: http
+      path: /metrics
+      interval: 15s
+      scrapeTimeout: 10s
+      honorLabels: false
+---
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: nexus-notification-worker
+  namespace: observability
+  labels:
+    app.kubernetes.io/part-of: nexus-platform
+    nexus.io/monitor: "true"
+spec:
+  jobLabel: app.kubernetes.io/name
+  namespaceSelector:
+    matchNames:
+      - nexus
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: notification-worker
+      nexus.io/metrics: "true"
+  endpoints:
+    - port: metrics
+      path: /metrics
+      interval: 15s
+      scrapeTimeout: 10s
+      honorLabels: false
+---
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: nexus-otel-collector
+  namespace: observability
+  labels:
+    app.kubernetes.io/part-of: nexus-platform
+    nexus.io/monitor: "true"
+spec:
+  jobLabel: app.kubernetes.io/name
+  namespaceSelector:
+    matchNames:
+      - observability
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: otel-collector
+  endpoints:
+    - port: metrics
+      path: /metrics
+      interval: 30s
+      scrapeTimeout: 10s

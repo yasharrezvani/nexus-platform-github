@@ -1,0 +1,17 @@
+apiVersion: v2
+name: nexus-platform
+description: Nexus Platform application tier — React storefront, Node.js order API, ASP.NET Core inventory API, notification worker, PostgreSQL and Valkey.
+type: application
+version: 1.0.0
+appVersion: "0.1.0"
+kubeVersion: ">=1.28.0-0"
+keywords:
+  - nexus
+  - commerce
+  - microservices
+  - observability
+maintainers:
+  - name: Nexus Platform Team
+home: https://gitlab.com/nexus-platform/nexus-platform
+sources:
+  - https://gitlab.com/nexus-platform/nexus-platform
