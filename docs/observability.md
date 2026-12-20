@@ -111,7 +111,7 @@ curl -s http://127.0.0.1:3200/ready
 - Kubernetes filter merges pod/namespace labels and parses JSON logs emitted by pino (.NET also uses JSON console formatter). The original line stays in `log`, parsed JSON in `log_processed`.
 - Output plugin `es` writes to `elasticsearch.observability.svc.cluster.local:9200`, indices `nexus-logs-YYYY.MM.DD`, `Suppress_Type_Name On`, `Retry_Limit False`, filesystem buffering capped at 512 MB under `/var/lib/nexus/fluent-bit`.
 - Elasticsearch runs single-node with security disabled (ClusterIP only), 512m JVM heap, 4Gi PVC, readiness waits for `yellow`; Kibana runs with security disabled and is exposed through Traefik without basic auth.
-- Kibana data view: index pattern `nexus-logs-*`, time field `@timestamp`. Kibana is not auto-provisioned with the data view; create it once in **Stack Management → Data Views** (or via Kibana saved objects API).
+- Kibana data view: index pattern `nexus-logs-*`, time field `@timestamp`, pre-provisioned together with the **Nexus Platform Logs** dashboard from `observability/efk/kibana-nexus-dashboard.ndjson` (imported by `scripts/deploy-observability.sh`). To re-import manually: `curl -X POST -H 'kbn-xsrf: true' -F file=@observability/efk/kibana-nexus-dashboard.ndjson 'http://kibana.<domain>/api/saved_objects/_import?overwrite=true'`.
 
 Useful checks:
 

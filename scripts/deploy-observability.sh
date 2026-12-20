@@ -79,6 +79,22 @@ kubectl apply -f "${OBS_DIR}/prometheus/rules.yaml"
 echo "==> Applying public UI ingresses"
 sed "s/nexus\.example\.com/${BASE_DOMAIN}/g" "${OBS_DIR}/ingress/ingress.yaml" | kubectl apply -f -
 
+echo "==> Importing Kibana data view and Nexus logs dashboard"
+KIBANA_URL="${KIBANA_URL:-http://kibana.${BASE_DOMAIN}}"
+IMPORTED=false
+for _ in $(seq 1 30); do
+  if curl -fsS --max-time 10 -X POST -H 'kbn-xsrf: true' \
+      -F "file=@${OBS_DIR}/efk/kibana-nexus-dashboard.ndjson" \
+      "${KIBANA_URL}/api/saved_objects/_import?overwrite=true" 2>/dev/null | jq -e '.success == true' >/dev/null; then
+    IMPORTED=true
+    break
+  fi
+  sleep 2
+done
+if [[ "${IMPORTED}" != "true" ]]; then
+  echo "WARNING: Kibana saved objects import failed; open Kibana and import observability/efk/kibana-nexus-dashboard.ndjson manually" >&2
+fi
+
 echo
 echo "Observability UIs (Grafana login password in ${CRED_FILE}; other UIs have no basic auth):"
 echo "  Grafana:    http://grafana.${BASE_DOMAIN}"

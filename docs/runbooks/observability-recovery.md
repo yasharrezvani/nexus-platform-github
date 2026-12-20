@@ -57,7 +57,7 @@ curl -s 'http://127.0.0.1:9200/_cat/indices/nexus-logs-*?v'
 - Kibana 503 "Elasticsearch not ready": wait for ES readiness; check `kibana` logs and `ELASTICSEARCH_HOSTS`.
 - Fluent Bit not shipping: check its ServiceAccount RBAC (`nexus-fluent-bit`), hostPath mounts (`/var/log/containers`), and output errors in logs. Restart DaemonSet: `kubectl -n observability rollout restart ds/fluent-bit`.
 - Disk full from logs: delete old indices, e.g. `curl -XDELETE 'http://127.0.0.1:9200/nexus-logs-2026.12.01'`; configure ILM for automated retention.
-- Kibana data view missing: create `nexus-logs-*` with `@timestamp`.
+- Kibana data view or dashboard missing: re-import the pre-provisioned objects with `curl -X POST -H 'kbn-xsrf: true' -F file=@observability/efk/kibana-nexus-dashboard.ndjson 'http://kibana.<domain>/api/saved_objects/_import?overwrite=true'`.
 
 ## Verify recovery
 

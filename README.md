@@ -248,7 +248,7 @@ See [docs/ci-cd.md](docs/ci-cd.md).
 
 - **Fluent Bit** DaemonSet tails `/var/log/containers/*.log` with the CRI parser, enriches records with Kubernetes metadata (`kubernetes` filter, `Merge_Log On`), adds `cluster=nexus-platform`, and writes daily indices `nexus-logs-YYYY.MM.DD` to Elasticsearch.
 - **Elasticsearch** 8.17.3 single-node StatefulSet, 512m heap, 4Gi PVC, cluster-internal ClusterIP (security disabled inside the cluster only).
-- **Kibana** 8.17.3 exposed through Traefik without basic auth; create a data view for `nexus-logs-*` with time field `@timestamp` (also pre-provisioned as a Grafana Elasticsearch datasource).
+- **Kibana** 8.17.3 exposed through Traefik without basic auth and pre-provisioned with the `nexus-logs-*` data view and **Nexus Platform Logs** dashboard (also pre-provisioned as a Grafana Elasticsearch datasource).
 - Fluent Bit keeps a file-system buffer under `/var/lib/nexus/fluent-bit` for short Elasticsearch outages.
 
 See [docs/observability.md](docs/observability.md).
