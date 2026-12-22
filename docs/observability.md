@@ -56,7 +56,7 @@ Defined in `observability/prometheus/rules.yaml`:
 - **Golden signals**: `NexusOrderApiHighErrorRate` (5xx > 5% for 5m, critical), `NexusOrderApiHighLatency` (POST /api/orders p95 > 1s, warning), `NexusOrderFailuresElevated`, `NexusInventoryReservationErrors`, `NexusNotificationFailures`.
 - **Capacity**: `NexusLowStock` (<= 5 units, info), `NexusNodeMemoryPressure` (>90% for 10m), `NexusNodeDiskPressure` (>85% for 15m).
 
-Alertmanager uses a `null` receiver so nothing is sent externally by default; add real receivers in the values file. Prometheus self-monitoring and default Kubernetes rules are enabled except k3s-unscrapeable control-plane components (etcd, controller-manager, scheduler, kube-proxy disabled in values).
+Alertmanager uses a `null` receiver so nothing is sent externally by default; add real receivers in the values file. Prometheus self-monitoring and default Kubernetes rules are enabled except control-plane components that require extra TLS/endpoint configuration with kubeadm (etcd, controller-manager, scheduler, kube-proxy disabled in values).
 
 ### Grafana dashboards and datasources
 

@@ -4,7 +4,7 @@
 # The Grafana admin password is generated once and stored OUTSIDE the repo at
 # RUNTIME_DIR (default /root/nexus-runtime). Other UIs do not use basic auth.
 set -euo pipefail
-if [[ -z "${KUBECONFIG:-}" && -r /etc/rancher/k3s/k3s.yaml ]]; then export KUBECONFIG=/etc/rancher/k3s/k3s.yaml; fi
+if [[ -z "${KUBECONFIG:-}" && -r /etc/kubernetes/admin.conf ]]; then export KUBECONFIG=/etc/kubernetes/admin.conf; fi
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 OBS_DIR="${ROOT_DIR}/observability"

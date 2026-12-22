@@ -6,9 +6,9 @@ Nexus Platform demonstrates a realistic microservices commerce system that fits 
 
 ## Deployment topology
 
-- **node-1** — K3s control-plane/etcd server, public ingress (`svclb-traefik` + Traefik), and all local-path PVC workloads (PostgreSQL, Valkey, Prometheus, Alertmanager, Grafana, Elasticsearch, Tempo).
-- **node-2** — K3s worker agent behind provider filtering, joined through an SSH Layer-3 tunnel on TCP 443 (API, Flannel VXLAN and pod traffic). Runs one replica of each stateless Nexus service (2 replicas with hostname topology spread), plus Fluent Bit, node-exporter and stateless observability components (Jaeger, Kibana, OTel Collector, kube-state-metrics, Prometheus Operator).
-- **Node-2 traffic** uses policy routing (`fwmark 0x1` → table `100`), SNAT on `tun0`, and OUTPUT/PREROUTING marks for K3s API, Kubernetes API ClusterIP and Flannel VXLAN; ServiceLB is disabled on node-2 (`svccontroller.k3s.cattle.io/enablelb=false`) so SSH keeps port 443. See [runbooks/node-join.md](runbooks/node-join.md).
+- **node-1** — Kubernetes control plane bootstrapped with kubeadm (stacked etcd, containerd, Flannel CNI), public ingress (Traefik with hostPort 80/443), and all local-path PVC workloads (PostgreSQL, Valkey, Prometheus, Alertmanager, Grafana, Elasticsearch, Tempo).
+- **node-2** — Kubernetes worker node behind provider filtering, joined with `kubeadm join` through an SSH Layer-3 tunnel on TCP 443 (API, Flannel VXLAN and pod traffic). Runs one replica of each stateless Nexus service (2 replicas with hostname topology spread), plus Fluent Bit, node-exporter and stateless observability components (Jaeger, Kibana, OTel Collector, kube-state-metrics, Prometheus Operator).
+- **Node-2 traffic** uses policy routing (`fwmark 0x1` → table `100`), SNAT on `tun0`, and OUTPUT/PREROUTING marks for the Kubernetes API, the API ClusterIP and Flannel VXLAN. Traefik only schedules on nodes labelled `nexus.io/ingress=true` (node-1), so SSH keeps port 443 on node-2. See [runbooks/node-join.md](runbooks/node-join.md).
 
 ## Components
 
@@ -20,7 +20,7 @@ Nexus Platform demonstrates a realistic microservices commerce system that fits 
 | notification-worker | Deployment + Service | nexus | 9464 metrics | Redis Streams consumer group; OTLP HTTP exporter |
 | postgres | StatefulSet + headless Service | nexus | 5432 | `postgres:16-alpine`, 5Gi PVC, seeded catalog via inventory-api |
 | redis | StatefulSet + headless Service | nexus | 6379 | `valkey/valkey:8.0-alpine`, AOF everysec, 1Gi PVC, password auth |
-| Traefik | K3s bundled ingress controller | kube-system | 80/443 | Entrypoint for app and observability ingresses |
+| Traefik | Helm chart (ingress controller, hostPort) | kube-system | 80/443 | Entrypoint for app and observability ingresses; runs only on the ingress-labelled node |
 | Prometheus stack | Helm release | observability | 9090 | Operator, Prometheus, Alertmanager, Grafana, node-exporter, kube-state-metrics |
 | Tempo | Deployment + PVC | observability | 3200, 4317/4318 | Durable single-binary trace store, local-path 2Gi, 24h retention |
 | Jaeger | Deployment | observability | 16686, 4317/4318 | All-in-one, in-memory, 10k traces for live search |
@@ -144,7 +144,7 @@ Both services bootstrap their schemas at startup with retry loops so first boot 
 
 ## Scaling path
 
-1. Join additional K3s server nodes (embedded etcd tolerates one node failure with 3 servers).
+1. Add control-plane nodes with `kubeadm join --control-plane` (stacked etcd tolerates one node failure with 3 servers).
 2. Set `replicas >= 2` + `autoscaling.enabled=true`; PDBs render automatically.
 3. Replace local-path PVCs with a network storage class (Longhorn/Ceph/managed block storage) for pod rescheduling across nodes.
 4. Move PostgreSQL/Redis to replicated or managed offerings before horizontal scale-out; app services are stateless.

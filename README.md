@@ -4,7 +4,7 @@
 
 **Repository:** [github.com/yasharrezvani/nexus-platform-github](https://github.com/yasharrezvani/nexus-platform-github)
 
-The project is designed to fit on a **single 4 vCPU / 8 GB node** for a lab, then scale to a **two-node K3s cluster** without changing the application architecture. Stateless services use hostname topology spread constraints to keep one replica on each node while stateful workloads stay on local-path storage.
+The project is designed to fit on a **single 4 vCPU / 8 GB node** for a lab, then scale to a **two-node Kubernetes cluster** (kubeadm) without changing the application architecture. Stateless services use hostname topology spread constraints to keep one replica on each node while stateful workloads stay on local-path storage.
 
 ---
 
@@ -19,7 +19,7 @@ The project is designed to fit on a **single 4 vCPU / 8 GB node** for a lab, the
 - [Quick start (fresh server)](#quick-start-fresh-server)
 - [Rebuild from zero / new-server recovery](#rebuild-from-zero--new-server-recovery)
 - [Configuration reference](#configuration-reference)
-- [Multi-node K3s and workload placement](#multi-node-k3s-and-workload-placement)
+- [Multi-node Kubernetes and workload placement](#multi-node-kubernetes-and-workload-placement)
 - [Observability](#observability)
 - [Security](#security)
 - [Testing](#testing)
@@ -41,7 +41,7 @@ The project is designed to fit on a **single 4 vCPU / 8 GB node** for a lab, the
   - Node.js 22 + Express + TypeScript order service with OpenTelemetry, Pino structured logs, Prometheus metrics, Zod validation and Redis Streams publishing.
   - ASP.NET Core 8 minimal API inventory service with transactional row locking, idempotent reservations and compensating release.
   - Node.js Redis Streams worker with consumer groups, `XAUTOCLAIM` recovery and notification history.
-- **Production-lean Kubernetes** — K3s with embedded etcd, Helm chart, probes (startup/readiness/liveness), resource requests/limits, rolling updates (`maxUnavailable: 0`), HPA/PDB templates, Pod Security `restricted`, NetworkPolicies and default-deny ingress.
+- **Production-lean Kubernetes** — upstream Kubernetes (kubeadm) with stacked etcd, containerd, Flannel CNI, Traefik ingress and local-path storage, Helm chart, probes (startup/readiness/liveness), resource requests/limits, rolling updates (`maxUnavailable: 0`), HPA/PDB templates, Pod Security `restricted`, NetworkPolicies and default-deny ingress.
 - **Full observability** — metrics with Prometheus Operator + Alertmanager, distributed tracing with OpenTelemetry Collector fan-out to Jaeger and Tempo, logs with EFK (Elasticsearch + Fluent Bit + Kibana), pre-provisioned Grafana and Kibana dashboards, log/trace correlation via trace IDs.
 - **Secrets hygiene** — no credentials, private keys or real server IPs in Git. Database credentials are generated on first install and preserved on upgrade; runtime credentials live outside the repo in `/root/nexus-runtime/credentials.txt` (mode 600).
 - **Two-node scaling option** — stateless app replicas and stateless observability pods can spread across nodes; stateful PVC pods stay on node-1. Includes a documented SSH Layer-3 tunnel workaround for providers that allow only web ports.
@@ -99,8 +99,8 @@ flowchart LR
 
 | Node | Role | Workloads |
 | --- | --- | --- |
-| `node-1` | K3s server + embedded etcd, ingress, local-path storage | Traefik/ServiceLB, CoreDNS, local-path provisioner, metrics-server, one replica of each stateless Nexus service, PostgreSQL, Valkey, Elasticsearch, Prometheus/Grafana/Alertmanager/Tempo stateful pods |
-| `node-2` (optional) | K3s worker agent | One replica of each stateless Nexus service when `replicas=2`, plus stateless observability components (Jaeger, Kibana, OTel Collector, kube-state-metrics, Prometheus Operator) |
+| `node-1` | Kubernetes control plane (kubeadm, stacked etcd), ingress, local-path storage | Traefik, CoreDNS, kube-proxy, Flannel, local-path provisioner, metrics-server, one replica of each stateless Nexus service, PostgreSQL, Valkey, Elasticsearch, Prometheus/Grafana/Alertmanager/Tempo stateful pods |
+| `node-2` (optional) | Kubernetes worker node (kubeadm join) | One replica of each stateless Nexus service when `replicas=2`, plus stateless observability components (Jaeger, Kibana, OTel Collector, kube-state-metrics, Prometheus Operator) |
 
 Stateful pods bound to local-path PVCs stay on `node-1`. When the provider firewall blocks non-web ports, `node-2` joins over an SSH Layer-3 tunnel on TCP 443 (see [docs/runbooks/node-join.md](docs/runbooks/node-join.md)). The generic single-node installation needs none of that — both nodes are optional.
 
@@ -115,13 +115,13 @@ Stateful pods bound to local-path PVCs stay on `node-1`. When the provider firew
 | Inventory API | ASP.NET Core 8 (minimal APIs), Npgsql, prometheus-net, OpenTelemetry | Transactional stock reserve/release, idempotency by order ID, `SELECT ... FOR UPDATE`, `/health/*`, `/metrics`, OTLP gRPC |
 | Notification worker | Node.js 22, TypeScript, ioredis, OpenTelemetry SDK | Consumer group `notification-workers`, at-least-once processing, `XAUTOCLAIM` recovery, Prometheus metrics on `:9464` |
 | Data stores | PostgreSQL 16, Valkey 8 | StatefulSets with PVCs, probes, password auth for Valkey |
-| Ingress | K3s Traefik | Host-based routing, `<public-ip>.nip.io` works without real DNS |
+| Ingress | Traefik (Helm chart) | Host-based routing via `hostPort` 80/443 on the ingress node, `<public-ip>.nip.io` works without real DNS |
 | Packaging | Helm 3.16+ | Reusable chart, production values, HPA/PDB/NetworkPolicy templates |
-| CI/CD | GitLab CI (`.gitlab-ci.yml`) | Self-hosted local runner: validate → test → local Docker build → K3s import → manual local Helm deploy |
+| CI/CD | GitLab CI (`.gitlab-ci.yml`) | Self-hosted local runner: validate → test → local Docker build → containerd import → manual local Helm deploy |
 | Metrics | kube-prometheus-stack (Prometheus Operator, Alertmanager, Grafana, node-exporter, kube-state-metrics) | ServiceMonitors, custom PrometheusRule alert set, Grafana operations dashboard |
 | Traces | OpenTelemetry Collector, Jaeger 1.62, Tempo 2.6.1 | Fan-out to Jaeger (live, in-memory) and Tempo (durable local PVC) |
 | Logs | Elasticsearch/Kibana 8.17.3, Fluent Bit 3.2.3 | CRI log tailing, Kubernetes metadata enrichment, daily `nexus-logs-YYYY.MM.DD` indices |
-| Cluster | K3s `v1.37.4+k3s1` | Embedded etcd on server, SQLite-free, local-path storage, ServiceLB |
+| Cluster | Kubernetes `v1.37.4` (kubeadm) | Stacked etcd on the control plane, containerd CRI, Flannel CNI, local-path storage, Traefik ingress |
 | OS tested | Ubuntu 24.04 LTS, Linux 6.8 | 4 vCPU / 8 GB single node baseline |
 
 ---
@@ -212,7 +212,7 @@ Full copy-paste instructions, including OS prerequisites, firewall, DNS, TLS, ba
 
 - Ubuntu 24.04 LTS (or similar) with **4+ vCPU, 8+ GB RAM, 75+ GB disk**.
 - Ports **80** and **443** reachable from the internet; root/sudo access; SSH key login.
-- Packages: `git`, `curl`, `jq`, `openssl`, `docker` (build engine), `helm` 3.16+, `kubectl` (bundled with K3s). Node.js 22 and .NET SDK 8 are only needed for local tests; Docker builds are multi-stage.
+- Packages: `git`, `curl`, `jq`, `openssl`, `docker` (build engine), `helm` 3.16+; `containerd`, `kubelet`, `kubeadm` and `kubectl` are installed by `scripts/install-kubeadm.sh`. Node.js 22 and .NET SDK 8 are only needed for local tests; Docker builds are multi-stage.
 - No domain required: `<PUBLIC_IP>.nip.io` is used by default.
 
 ### 1. Clone the repository
@@ -222,19 +222,9 @@ git clone git@github.com:yasharrezvani/nexus-platform-github.git /opt/nexus-plat
 cd /opt/nexus-platform
 ```
 
-### 2. Install K3s and generate runtime env
+### 2. Bootstrap Kubernetes and generate runtime env
 
 ```bash
-# Required for Elasticsearch
-sudo sysctl -w vm.max_map_count=262144
-echo 'vm.max_map_count=262144' | sudo tee /etc/sysctl.d/99-nexus.conf
-
-# Single-node K3s server with embedded etcd
-curl -sfL https://get.k3s.io | \
-  INSTALL_K3S_VERSION=v1.37.4+k3s1 \
-  INSTALL_K3S_EXEC="server --cluster-init --node-name node-1 --tls-san <PUBLIC_IP> --write-kubeconfig-mode 644 --secrets-encryption" \
-  sh -
-
 # Runtime environment outside Git (read automatically by scripts)
 export PUBLIC_IP="$(curl -4 -s https://ifconfig.me)"
 export BASE_DOMAIN="${PUBLIC_IP}.nip.io"
@@ -242,15 +232,21 @@ sudo mkdir -p /root/nexus-runtime && sudo chmod 700 /root/nexus-runtime
 printf 'PUBLIC_IP=%s\nBASE_DOMAIN=%s\n' "${PUBLIC_IP}" "${BASE_DOMAIN}" \
   | sudo tee /root/nexus-runtime/runtime.env >/dev/null
 sudo chmod 600 /root/nexus-runtime/runtime.env
+
+# Node prerequisites: kernel modules/sysctl, swap off, containerd, kubelet, kubeadm, kubectl
+sudo scripts/install-kubeadm.sh
+
+# Single-node kubeadm control plane + Flannel CNI, local-path storage, metrics-server, Traefik
+sudo scripts/bootstrap-cluster.sh
 ```
 
-On K3s the default kubeconfig is `/etc/rancher/k3s/k3s.yaml`; all scripts use `KUBECONFIG` when set, otherwise fall back to it.
+`scripts/bootstrap-cluster.sh` runs `kubeadm init` with stacked etcd on `node-1`, sets up `/root/.kube/config`, labels the node `nexus.io/ingress=true` and calls `scripts/install-addons.sh` (Flannel, local-path-provisioner, metrics-server, Traefik). The kubeconfig is `/etc/kubernetes/admin.conf`; all scripts use `KUBECONFIG` when set, otherwise fall back to it. The node is also labelled with the ingress role so Traefik binds host ports 80/443 only on the public ingress node.
 
 ### 3. Build and import application images
 
 ```bash
 sudo scripts/build-images.sh          # builds nexus/{frontend,order-api,inventory-api,notification-worker}:0.1.0
-sudo scripts/import-images.sh         # imports into K3s containerd namespace k8s.io
+sudo scripts/import-images.sh         # imports into containerd namespace k8s.io
 ```
 
 For an optional registry workflow, set `REGISTRY_PREFIX=registry.example.com/nexus PUSH=true`; the default GitLab CI pipeline builds locally and does not push to a registry. For an additional node, see `IMPORT_HOSTS` below.
@@ -287,13 +283,16 @@ Expected: all smoke tests pass; health check reports application workloads, app 
 | Script | Purpose |
 | --- | --- |
 | `scripts/build-images.sh` | Build all four application images locally (`REGISTRY_PREFIX`, `TAG`, `PLATFORM`, `PUSH`) |
-| `scripts/import-images.sh` | Import images into K3s containerd; set `IMPORT_HOSTS="root@node-2"` for extra nodes |
+| `scripts/install-kubeadm.sh` | Install/configure containerd + kubelet/kubeadm/kubectl and kernel/swap prerequisites on a node |
+| `scripts/bootstrap-cluster.sh` | Initialise the kubeadm control plane and label the ingress node |
+| `scripts/install-addons.sh` | Install Flannel CNI, local-path-provisioner, metrics-server and Traefik |
+| `scripts/import-images.sh` | Import images into containerd (`k8s.io` namespace); set `IMPORT_HOSTS="root@node-2"` for extra nodes |
 | `scripts/deploy-app.sh` | Helm upgrade/install the app tier (`REPLICAS`, default 2; topology spread enabled) |
 | `scripts/deploy-observability.sh` | Deploy the observability stack, ingresses, Grafana config and Kibana objects |
 | `scripts/health-check.sh` | Check rollouts, app APIs and observability UIs |
 | `scripts/smoke-test.sh` / `tests/smoke.sh` | End-to-end functional test against the live ingress |
 | `scripts/backup.sh` / `scripts/restore.sh` | PostgreSQL, Valkey and etcd backup / PostgreSQL restore |
-| `scripts/join-node.sh` | Join an additional K3s node (`NODE_ROLE=agent` or `server`; optional `FLANNEL_IFACE`) |
+| `scripts/join-node.sh` | Join an additional node with `kubeadm join` (`NODE_ROLE=worker` or `control-plane`) |
 | `tests/benchmark.sh` | ApacheBench benchmark suite |
 
 ---
@@ -322,7 +321,7 @@ Save off-host:
 
 1. Provision Ubuntu 24.04 with **4 vCPU / 8 GB RAM / 75+ GB disk**; allow inbound TCP **22, 80, 443** (and outbound 80/443/DNS/NTP).
 2. Install prerequisites (Docker, Helm, jq, openssl, git, curl) and `vm.max_map_count=262144`.
-3. Install K3s with `--cluster-init --secrets-encryption` (`node-1`, `--tls-san <NEW_PUBLIC_IP>`).
+3. Install node prerequisites (`scripts/install-kubeadm.sh`) and bootstrap Kubernetes with kubeadm (`scripts/bootstrap-cluster.sh`), which also installs Flannel, local-path-provisioner, metrics-server and Traefik.
 4. Clone this repository to `/opt/nexus-platform`.
 5. Write `/root/nexus-runtime/runtime.env` with `PUBLIC_IP=<NEW_PUBLIC_IP>` and `BASE_DOMAIN=<NEW_PUBLIC_IP>.nip.io` (or your real domain).
 6. Run `scripts/build-images.sh` and `scripts/import-images.sh`.
@@ -349,7 +348,7 @@ Save off-host:
 | `REGISTRY_PREFIX` | `nexus` | build/import/deploy | Image registry/organization prefix |
 | `REPLICAS` | `2` | `deploy-app.sh` | Replicas per stateless service |
 | `IMPORT_HOSTS` | empty | `import-images.sh` | Space-separated SSH targets for extra nodes (e.g. `root@node-2`) |
-| `KUBECONFIG` | `/etc/rancher/k3s/k3s.yaml` if readable | all Kubernetes scripts | Kubeconfig path |
+| `KUBECONFIG` | `/etc/kubernetes/admin.conf` if readable | all Kubernetes scripts | Kubeconfig path |
 | `RUNTIME_DIR` | `/root/nexus-runtime` | deploy/health scripts | Runtime env + credentials directory |
 | `BACKUP_DIR` | `/var/backups/nexus` | `backup.sh` | Local backup directory (mode 700) |
 | `RETENTION_DAYS` | `14` | `backup.sh` | Prune `.gz` backups older than this |
@@ -357,7 +356,10 @@ Save off-host:
 | `RELEASE` | `nexus-platform` | `deploy-app.sh` | Helm release name |
 | `TIMEOUT` | `8m` / `10m` | deploy scripts | Rollout timeout |
 | `PROM_STACK_VERSION` | `96.9.1` | `deploy-observability.sh` | kube-prometheus-stack chart version |
-| `FLANNEL_IFACE` | empty | `join-node.sh` | Optional Flannel interface for tunnel/VPN joins |
+| `NODE_ROLE` | `worker` | `join-node.sh` | Join as `worker` or `control-plane` (with `CERTIFICATE_KEY`) |
+| `NODE_TOKEN` / `CA_CERT_HASH` | required | `join-node.sh` | Bootstrap token and CA cert hash from `kubeadm token create --print-join-command` |
+| `CONTROL_PLANE_ENDPOINT` | `<PUBLIC_IP>:6443` | `bootstrap-cluster.sh` | API endpoint written to kubeconfigs and join commands |
+| `KUBE_VERSION` | `v1.37.4` | `bootstrap-cluster.sh` | `kubeadm init --kubernetes-version` |
 
 ### Helm values (selected)
 
@@ -371,30 +373,36 @@ Save off-host:
 
 ---
 
-## Multi-node K3s and workload placement
+## Multi-node Kubernetes and workload placement
 
-The cluster is initialised with embedded etcd. For a second node used as compute capacity, join it as a **worker agent** (two etcd servers do not tolerate a failure; quorum is 2/2):
+The control plane is initialised by kubeadm with stacked etcd. For a second node used as compute capacity, join it as a **worker** (two etcd members do not tolerate a failure; quorum is 2/2):
 
 ```bash
-# Normal path: provider firewall allows node-to-node K3s/Flannel ports
+# On node-1: get the worker join command (token + CA cert hash)
+sudo kubeadm token create --print-join-command
+
+# On node-2: install prerequisites, then join as a worker
+sudo scripts/install-kubeadm.sh
 SERVER_URL=https://<NODE_1_IP>:6443 \
 NODE_IP=<NODE_2_IP> \
-NODE_ROLE=agent \
-NODE_TOKEN="$(sudo cat /var/lib/rancher/k3s/server/node-token)" \
+NODE_TOKEN="<token>" \
+CA_CERT_HASH="sha256:<hash>" \
 sudo -E scripts/join-node.sh
 
-# Load locally built images into the new node
+# Back on node-1: load locally built images into the new node
 sudo IMPORT_HOSTS="root@<NODE_2_SSH>" scripts/import-images.sh
 ```
 
-If the provider firewall allows only web ports (TCP 80/443), use the documented **SSH Layer-3 tunnel on TCP 443** approach in [docs/runbooks/node-join.md](docs/runbooks/node-join.md), including policy routing, SNAT, Flannel VXLAN over `tun0`, ServiceLB placement labels and verification steps.
+For a third control-plane/etcd member, run `kubeadm init phase upload-certs --upload-certs` on node-1 and pass `NODE_ROLE=control-plane CERTIFICATE_KEY=<key>` to `join-node.sh` (use 3+ control planes for HA).
+
+If the provider firewall allows only web ports (TCP 80/443), use the documented **SSH Layer-3 tunnel on TCP 443** approach in [docs/runbooks/node-join.md](docs/runbooks/node-join.md), including policy routing, SNAT, Flannel VXLAN over `tun0` and verification steps.
 
 ### Balancing workloads
 
 - The four stateless Nexus services run with `replicas: 2` and `topologySpreadConstraints` (`kubernetes.io/hostname`, `maxSkew: 1`, `whenUnsatisfiable: ScheduleAnyway`), keeping one replica per node when both are healthy.
 - Stateless observability pods (Jaeger, Kibana, OTel Collector, kube-state-metrics, Prometheus Operator) can be scheduled on node-2; deleting their pods lets the scheduler place them there when node-2 has capacity.
-- Stateful pods with local-path PVCs (PostgreSQL, Valkey, Prometheus, Alertmanager, Grafana, Elasticsearch, Tempo) and Traefik/ServiceLB stay on node-1 because their volumes/ingress are node-1-local. Migrate to replicated storage before expecting stateful failover.
-- On nodes where SSH runs on port 443, disable ServiceLB (`kubectl label node <node> svccontroller.k3s.cattle.io/enablelb=false`) so `svclb-traefik` does not take hostPort 443.
+- Stateful pods with local-path PVCs (PostgreSQL, Valkey, Prometheus, Alertmanager, Grafana, Elasticsearch, Tempo) and Traefik stay on node-1 because their volumes/ingress are node-1-local. Migrate to replicated storage before expecting stateful failover.
+- Traefik runs with `hostPort` 80/443 only on nodes labelled `nexus.io/ingress=true` (node-1 by default). Do not label a node that runs SSH on port 443; remove the label with `kubectl label node <node> nexus.io/ingress-` if needed.
 
 ---
 
@@ -465,7 +473,7 @@ The smoke test creates real orders and decrements stock; use it against a lab or
 
 ## Benchmarks
 
-Measured on the single-node environment (4 vCPU, 8 GB RAM, K3s embedded etcd, local-path SSD-backed volumes) with the full observability stack running. Full methodology and raw notes: [docs/benchmarks.md](docs/benchmarks.md).
+Measured on the single-node environment (4 vCPU, 8 GB RAM, Kubernetes v1.37.4 with kubeadm stacked etcd, local-path SSD-backed volumes) with the full observability stack running. Full methodology and raw notes: [docs/benchmarks.md](docs/benchmarks.md).
 
 | Endpoint | Throughput | Mean | p95 |
 | --- | ---: | ---: | ---: |
@@ -485,7 +493,7 @@ The full stack fits in 8 GB with ~2.4 GiB free after the benchmark; Elasticsearc
 
 - PostgreSQL logical dump (`pg_dump --clean --if-exists --format=plain | gzip -9`);
 - Valkey snapshot (`BGSAVE` + tar of `/data`);
-- K3s etcd snapshot (`k3s etcd-snapshot save`) on server nodes.
+- etcd snapshot (`etcdctl snapshot save` through the etcd static pod, saved as `etcd-<UTC>.db`) on control-plane nodes.
 
 Backups intentionally do **not** contain Kubernetes Secrets or `/root/nexus-runtime/credentials.txt`; store those in a password manager/secret vault. Copy backups off-host (object storage or rsync to another region) and encrypt them if they contain real customer data.
 
@@ -513,7 +521,7 @@ Restore PostgreSQL with `scripts/restore.sh <dump.sql.gz>`; full Valkey, etcd an
 | Bad release | Smoke/health checks fail | Rolling update with `maxUnavailable: 0`; previous ReplicaSet retained | `helm rollback nexus-platform <revision>` or runbook |
 | Disk pressure | `NexusNodeDiskPressure`, ES/Prometheus retention bounds | Alerts fire before disk full | Prune old backups/logs, expand disk, tune retention |
 | Node-1 failure | API, etcd, ingress and local-path stateful volumes unavailable | Platform offline; node-2 loses its API tunnel | Restore node-1; if lost, rebuild per from-zero guide and restore PostgreSQL/Valkey; add etcd members + replicated storage for HA |
-| Node-2 failure | Worker pods on node-2 unreachable; tunnel reconnects | Stateless replicas keep serving from node-1; node-2 pods reschedule on recovery if capacity allows | Check SSH tunnel, node-2 `k3s-agent`, Flannel/VXLAN and `scripts/health-check.sh` |
+| Node-2 failure | Worker pods on node-2 unreachable; tunnel reconnects | Stateless replicas keep serving from node-1; node-2 pods reschedule on recovery if capacity allows | Check SSH tunnel, node-2 `kubelet` and `containerd`, Flannel/VXLAN and `scripts/health-check.sh` |
 
 Detailed procedures: [docs/failure-scenarios.md](docs/failure-scenarios.md) and [docs/runbooks/](docs/runbooks/).
 
@@ -525,12 +533,12 @@ The repository includes `.gitlab-ci.yml` for **local build, local image import a
 
 1. **validate** — local `helm lint` (default + production values) and `helm template` sanity checks.
 2. **test** — `order-api` unit tests + build, `notification-worker` build, frontend typecheck + production build, `inventory-api` restore + build, run in local Docker containers.
-3. **build** — `scripts/build-images.sh` builds `nexus/*:<short-sha>` with host Docker; `scripts/import-images.sh` imports them into K3s containerd. Set optional `IMPORT_HOSTS` to import on node-2 too.
+3. **build** — `scripts/build-images.sh` builds `nexus/*:<short-sha>` with host Docker; `scripts/import-images.sh` imports them into containerd. Set optional `IMPORT_HOSTS` to import on node-2 too.
 4. **deploy** — manual `deploy:production` runs `scripts/deploy-app.sh`; manual `deploy:observability` runs `scripts/deploy-observability.sh`. Both operate on the local cluster through Helm and kubectl.
 
 Optional CI/CD variables (never commit secrets): `IMPORT_HOSTS` (for example the node-2 SSH alias) and `REPLICAS` (default `2`). `BASE_DOMAIN` and `PUBLIC_IP` come from `/root/nexus-runtime/runtime.env` on node-1.
 
-The pipeline was validated locally (lint/template/build/test/scripts/YAML parsing and local K3s import), but no GitLab project or runner has been registered yet. On GitHub, the source and documentation are hosted here; once you create a GitLab project, the runner setup is documented in [docs/ci-cd.md](docs/ci-cd.md).
+The pipeline was validated locally (lint/template/build/test/scripts/YAML parsing and local containerd import), but no GitLab project or runner has been registered yet. On GitHub, the source and documentation are hosted here; once you create a GitLab project, the runner setup is documented in [docs/ci-cd.md](docs/ci-cd.md).
 
 See [docs/ci-cd.md](docs/ci-cd.md).
 
@@ -543,7 +551,7 @@ See [docs/ci-cd.md](docs/ci-cd.md).
 | `403` / `404` on ingress or wrong site | Hostname typo — use `<name>.<BASE_DOMAIN>`; for nip.io include **`.nip.io`**, e.g. `jaeger.<IP>.nip.io` |
 | `ErrImagePull` / `ImagePullBackOff` | Local images not imported on that node. Run `scripts/import-images.sh`, or `IMPORT_HOSTS="root@node-2" scripts/import-images.sh` |
 | Pods `Pending` after adding node-2 | Node may lack images, resources, or taints; check `kubectl describe pod` and `kubectl top nodes` |
-| `kubectl logs/exec` returns 502 for node-2 pods | Node-2 remotedialer cannot reach the API server; check tunnel/policy routing and restart `k3s-agent` |
+| `kubectl logs/exec` or pod-to-API calls fail for node-2 pods | Kubelet/Flannel on node-2 cannot reach the API server; check tunnel/policy routing and restart `kubelet` on node-2 |
 | Elasticsearch CrashLoopBackOff | `vm.max_map_count` not persisted; set `sysctl -w vm.max_map_count=262144` |
 | Grafana login fails / "Unknown error" | Basic auth was removed; log in with the Grafana admin password in `/root/nexus-runtime/credentials.txt`. Clear stale cookies or hard-refresh; check no duplicate Grafana ingress exists |
 | Tempo URL returns 404 | Expected — Tempo is API-only. Use `/ready`, `/api/echo`, `/api/search?limit=1` or Jaeger/Grafana Explore |
@@ -552,7 +560,7 @@ See [docs/ci-cd.md](docs/ci-cd.md).
 | Ingress points to wrong service / Traefik "service not found" | Avoid duplicate Ingresses for the same host. `kubectl -n observability get ingress` should show one per host; Grafana/Prometheus/Alertmanager are owned by kube-prometheus-stack, only Jaeger/Tempo/Kibana by `observability/ingress/ingress.yaml` |
 | Grafana dashboard empty | Check Prometheus targets in Grafana/Prometheus and time range; verify ServiceMonitors are applied |
 | Logs missing in Kibana | Check Elasticsearch index `nexus-logs-*` and Fluent Bit pod logs; node-2 Fluent Bit needs API reachability |
-| SSH to node-2 breaks after cluster operations | `svclb-traefik` may have bound hostPort 443; label node-2 `svccontroller.k3s.cattle.io/enablelb=false` and node-1 `true` |
+| SSH to node-2 breaks after cluster operations | Traefik `hostPort` bound port 443 on node-2; ensure only node-1 has the ingress label (`kubectl label node node-2 nexus.io/ingress-`) |
 | Lost Grafana password | Read `/root/nexus-runtime/credentials.txt`; to reset, set a new `GRAFANA_ADMIN_PASSWORD` and re-run `deploy-observability.sh`, or update via Helm |
 
 More runbooks: [node join](docs/runbooks/node-join.md), [node failure](docs/runbooks/node-failure.md), [observability recovery](docs/runbooks/observability-recovery.md), [application rollback](docs/runbooks/application-rollback.md).
@@ -563,7 +571,7 @@ More runbooks: [node join](docs/runbooks/node-join.md), [node failure](docs/runb
 
 This project is intended as a DevOps/platform-engineering portfolio piece and demonstrates:
 
-- Kubernetes (K3s) cluster bootstrap, multi-node scheduling, topology spread, taints/firewall/network troubleshooting.
+- Kubernetes (kubeadm) cluster bootstrap, multi-node scheduling, topology spread, taints/firewall/network troubleshooting.
 - Container build and local registry-free image distribution with containerd/ctr.
 - Helm chart authoring (values, probes, security contexts, HPA/PDB, NetworkPolicies, TLS scaffolding).
 - Polyglot microservices (React/TypeScript, Node.js, ASP.NET Core) with distributed tracing, structured logging and Prometheus metrics.
@@ -576,8 +584,8 @@ This project is intended as a DevOps/platform-engineering portfolio piece and de
 
 ## Limitations and trade-offs
 
-- **Two-node topology, node-1 retains state:** node-1 is the only K3s server/etcd member and hosts all local-path stateful volumes plus ingress. Losing node-1 takes the platform offline and node-2 loses its tunnel; losing node-2 leaves node-1 serving while stateless replicas can resume there. Add two more server nodes and replicated storage for real HA.
-- **Web-only egress tunnel (lab environment):** both nodes were behind provider firewalls allowing only web ports, so node-2 joins through an SSH Layer-3 tunnel on TCP 443 with policy routing, SNAT and API/Flannel marks. This is a single point of failure for node-2; allow the K3s/Flannel ports or use WireGuard/Tailscale for production.
+- **Two-node topology, node-1 retains state:** node-1 is the only control-plane/etcd member and hosts all local-path stateful volumes plus ingress. Losing node-1 takes the platform offline and node-2 loses its tunnel; losing node-2 leaves node-1 serving while stateless replicas can resume there. Add two more control-plane nodes and replicated storage for real HA.
+- **Web-only egress tunnel (lab environment):** both nodes were behind provider firewalls allowing only web ports, so node-2 joins through an SSH Layer-3 tunnel on TCP 443 with policy routing, SNAT and API/Flannel marks. This is a single point of failure for node-2; allow the Kubernetes/Flannel ports or use WireGuard/Tailscale for production.
 - **Local-path storage:** PVCs are tied to node-1; stateful pods cannot reschedule and keep data. Migrate to Longhorn/Ceph/managed block storage for multi-node stateful scheduling.
 - **No real GitLab runner execution:** `.gitlab-ci.yml` is configured for a self-hosted local shell runner (`nexus-local`) that builds and imports images on node-1, and is locally validated, but no GitLab project or runner has been registered in the lab environment.
 - **TLS:** ingresses are HTTP in this lab because no real domain/certificate was provisioned. Both app and observability charts support TLS values; add cert-manager/Let's Encrypt for production.
@@ -603,7 +611,7 @@ This project is intended as a DevOps/platform-engineering portfolio piece and de
 - [Benchmarks](docs/benchmarks.md)
 - [Limitations](docs/limitations.md)
 - Architecture decision records:
-  - [ADR 0001 — K3s with embedded etcd, single-node first](docs/adr/0001-k3s-embedded-etcd.md)
+  - [ADR 0001 — Kubernetes with kubeadm and stacked etcd, single-node first](docs/adr/0001-kubeadm-stacked-etcd.md)
   - [ADR 0002 — Observability stack: Prometheus, Grafana, Jaeger + Tempo, EFK](docs/adr/0002-observability-stack.md)
   - [ADR 0003 — PostgreSQL, Redis Streams, no service mesh](docs/adr/0003-data-and-messaging.md)
 - Runbooks:

@@ -1,69 +1,99 @@
 #!/usr/bin/env bash
-# Join a new K3s node to the embedded-etcd cluster.
-# Run on the NEW node as root, or remotely with:
-#   SERVER_URL=https://203.0.113.10:6443 NODE_IP=203.0.113.11 \
-#   NODE_TOKEN="$(cat /var/lib/rancher/k3s/server/node-token)" scripts/join-node.sh
+# Join a new node to the kubeadm Kubernetes cluster.
+# Run on the NEW node as root (existing prerequisites are installed if missing).
 #
-# NODE_ROLE=agent joins as a worker (recommended for a two-node WAN cluster);
-# NODE_ROLE=server (default) joins as a control-plane/etcd member.
+# Worker join (recommended, default):
+#   SERVER_URL=https://203.0.113.10:6443 \
+#   NODE_IP=203.0.113.11 \
+#   NODE_TOKEN="<bootstrap token>" \
+#   CA_CERT_HASH="sha256:<ca cert hash>" \
+#   sudo -E scripts/join-node.sh
 #
-# Required connectivity to the first server:
-#   agent:  TCP 6443 (API), and the first server must reach TCP 10250 + UDP 8472 on the new node.
-#   server: TCP 6443, 2379-2380, 10250, UDP 8472 in both directions.
+# Control-plane join (etcd member; use 3+ control planes for HA):
+#   NODE_ROLE=control-plane \
+#   CERTIFICATE_KEY="<key from kubeadm init --upload-certs / upload-certs>" \
+#   SERVER_URL=... NODE_IP=... NODE_TOKEN=... CA_CERT_HASH=... \
+#   sudo -E scripts/join-node.sh
+#
+# On the control plane, get everything except CERTIFICATE_KEY with:
+#   kubeadm token create --print-join-command
+# and the certificate key with:
+#   kubeadm init phase upload-certs --upload-certs
+#
+# Required connectivity to the control plane:
+#   worker:         TCP 6443 (API), TCP 10250 (kubelet) from control plane to worker,
+#                   UDP 8472 (Flannel VXLAN) between nodes.
+#   control-plane:  TCP 6443, 2379-2380, 10250, UDP 8472 between control planes.
 # This script never stores credentials.
 set -euo pipefail
 
-SERVER_URL="${SERVER_URL:-https://203.0.113.10:6443}"
-NODE_ROLE="${NODE_ROLE:-server}"
-NODE_IP="${NODE_IP:-$(hostname -I | awk '{print $1}')}"
-NODE_NAME="${NODE_NAME:-node-2}"
-TLS_SAN="${TLS_SAN:-${NODE_IP}}"
-K3S_VERSION="${K3S_VERSION:-v1.37.4+k3s1}"
-NODE_TOKEN="${NODE_TOKEN:-}"
-# Optional overlay interface for agent joins when Flannel must run over a tunnel/VPN.
-FLANNEL_IFACE="${FLANNEL_IFACE:-}"
-
-if [[ -z "${NODE_TOKEN}" ]]; then
-  NODE_TOKEN="$(cat /var/lib/rancher/k3s/server/node-token)"
+if [[ "$(id -u)" -ne 0 ]]; then
+  echo "Run as root (sudo)." >&2
+  exit 1
 fi
 
-if [[ "${NODE_ROLE}" == "agent" ]]; then
-  AGENT_ARGS=(--node-name "${NODE_NAME}" --node-ip "${NODE_IP}")
-  if [[ -n "${FLANNEL_IFACE}" ]]; then
-    AGENT_ARGS+=(--flannel-iface "${FLANNEL_IFACE}")
+ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+NODE_ROLE="${NODE_ROLE:-worker}"
+SERVER_URL="${SERVER_URL:-https://203.0.113.10:6443}"
+# accept either https://host:port or host:port
+SERVER_ENDPOINT="${SERVER_URL#https://}"
+SERVER_ENDPOINT="${SERVER_ENDPOINT#http://}"
+NODE_NAME="${NODE_NAME:-$(hostname -s)}"
+NODE_IP="${NODE_IP:-}"
+NODE_TOKEN="${NODE_TOKEN:-}"
+CA_CERT_HASH="${CA_CERT_HASH:-}"
+CERTIFICATE_KEY="${CERTIFICATE_KEY:-}"
+
+if [[ -z "${NODE_TOKEN}" || -z "${CA_CERT_HASH}" ]]; then
+  echo "NODE_TOKEN and CA_CERT_HASH are required." >&2
+  echo "On the control plane run: kubeadm token create --print-join-command" >&2
+  exit 1
+fi
+
+if ! command -v kubeadm >/dev/null 2>&1; then
+  echo "==> kubeadm not found; installing node prerequisites"
+  "${ROOT_DIR}/scripts/install-kubeadm.sh"
+fi
+
+# Bind kubelet to a specific node IP (needed for tunnel/VPN or multi-homed nodes).
+if [[ -n "${NODE_IP}" ]]; then
+  mkdir -p /etc/systemd/system/kubelet.service.d
+  cat > /etc/systemd/system/kubelet.service.d/20-node-ip.conf <<EOF
+[Service]
+Environment="KUBELET_EXTRA_ARGS=--node-ip=${NODE_IP}"
+EOF
+  systemctl daemon-reload
+fi
+
+JOIN_ARGS=(
+  "${SERVER_ENDPOINT}"
+  --token "${NODE_TOKEN}"
+  --discovery-token-ca-cert-hash "${CA_CERT_HASH}"
+  --node-name "${NODE_NAME}"
+  --cri-socket unix:///var/run/containerd/containerd.sock
+)
+
+if [[ "${NODE_ROLE}" == "control-plane" || "${NODE_ROLE}" == "server" ]]; then
+  if [[ -z "${CERTIFICATE_KEY}" ]]; then
+    echo "CERTIFICATE_KEY is required for a control-plane join." >&2
+    echo "On the control plane run: kubeadm init phase upload-certs --upload-certs" >&2
+    exit 1
   fi
-  if ! command -v k3s >/dev/null 2>&1; then
-    echo "==> Installing K3s ${K3S_VERSION} (agent mode, joining ${SERVER_URL})"
-    curl -sfL https://get.k3s.io | \
-      INSTALL_K3S_VERSION="${K3S_VERSION}" \
-      K3S_URL="${SERVER_URL}" \
-      K3S_TOKEN="${NODE_TOKEN}" \
-      sh -s - agent "${AGENT_ARGS[@]}"
-  else
-    echo "==> K3s already installed; enabling k3s-agent"
-    systemctl enable --now k3s-agent
+  EXTRA_CP_ARGS=(--control-plane --certificate-key "${CERTIFICATE_KEY}")
+  if [[ -n "${NODE_IP}" ]]; then
+    EXTRA_CP_ARGS+=(--apiserver-advertise-address "${NODE_IP}")
   fi
+  echo "==> Joining Kubernetes cluster as control-plane node ${NODE_NAME}"
+  kubeadm join "${JOIN_ARGS[@]}" "${EXTRA_CP_ARGS[@]}"
 else
-  if ! command -v k3s >/dev/null 2>&1; then
-    echo "==> Installing K3s ${K3S_VERSION} (server mode, will join ${SERVER_URL})"
-    curl -sfL https://get.k3s.io | INSTALL_K3S_VERSION="${K3S_VERSION}" sh -s - server \
-      --server "${SERVER_URL}" \
-      --token "${NODE_TOKEN}" \
-      --node-name "${NODE_NAME}" \
-      --node-ip "${NODE_IP}" \
-      --tls-san "${TLS_SAN}" \
-      --write-kubeconfig-mode 644 \
-      --secrets-encryption
-  else
-    echo "==> K3s already installed; joining cluster ${SERVER_URL}"
-    systemctl enable --now k3s
-  fi
+  echo "==> Joining Kubernetes cluster as worker node ${NODE_NAME}"
+  kubeadm join "${JOIN_ARGS[@]}"
 fi
 
 echo "==> Waiting for ${NODE_NAME} to register"
-sleep 20
-if [[ -r /etc/rancher/k3s/k3s.yaml ]]; then
-  kubectl get nodes -o wide
+sleep 10
+if [[ -r /etc/kubernetes/admin.conf ]]; then
+  KUBECONFIG=/etc/kubernetes/admin.conf kubectl get nodes -o wide
 else
-  echo "Agent node joined; verify from the first server with: kubectl get nodes -o wide"
+  echo "Worker node joined; verify from the control plane with: kubectl get nodes -o wide"
 fi

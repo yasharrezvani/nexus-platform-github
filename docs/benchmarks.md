@@ -4,12 +4,12 @@
 
 | Item | Value |
 | --- | --- |
-| Node | `node-1`, single K3s server with embedded etcd |
+| Node | `node-1`, single Kubernetes control plane (kubeadm) with stacked etcd |
 | CPU | 4 vCPU (Intel Xeon Skylake, 2.0 GHz class) |
 | RAM | 7.6 GiB usable, no swap |
 | Disk | 75 GB root filesystem, ~22% used at measurement time |
 | OS / kernel | Ubuntu 24.04, Linux 6.8.0-155-generic |
-| Kubernetes | K3s `v1.37.4+k3s1` |
+| Kubernetes | Kubernetes `v1.37.4` (kubeadm), containerd, Flannel CNI, Traefik ingress |
 | Workloads at test time | App tier (frontend, order-api, inventory-api, notification-worker, PostgreSQL, Valkey) + full observability stack (Prometheus, Grafana, Alertmanager, Jaeger, Tempo, OTel Collector, Elasticsearch, Kibana, Fluent Bit) running |
 | Data shape | ~6 seeded products, ~20 orders from smoke/benchmark tests |
 

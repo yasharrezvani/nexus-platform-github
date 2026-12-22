@@ -6,11 +6,11 @@
 | --- | --- | --- | --- |
 | PostgreSQL (orders, products, reservations) | `scripts/backup.sh` runs `pg_dump --clean --if-exists --format=plain` in `postgres-0`, gzip -9 | `/var/backups/nexus/postgres-<UTC>.sql.gz` | Logical, consistent across related rows; suitable for restoring into the same or fresh PVC |
 | Valkey (AOF, streams, notifications) | `BGSAVE` then `tar -czf` of `/data` inside `redis-0` | `/var/backups/nexus/redis-<UTC>.tar.gz` | Recreate pod/PVC and extract to `/data` to restore |
-| Kubernetes cluster state (etcd) | `k3s etcd-snapshot save --name nexus-<UTC>` | `/var/lib/rancher/k3s/server/etcd-snapshots/` | Embedded etcd snapshot of all cluster objects |
+| Kubernetes cluster state (etcd) | `scripts/backup.sh` runs `etcdctl snapshot save` inside the etcd static pod on control-plane nodes | `/var/backups/nexus/etcd-<UTC>.db` | Stacked etcd snapshot of all cluster objects |
 | Runtime credentials | Manual copy | `/root/nexus-runtime/credentials.txt` (mode 600) | **Not** included in backups. Store in a password manager/secret vault |
-| Container images | Rebuild from Git / local Docker build | Local Docker + K3s containerd | GitLab CI builds locally on node-1; optional registry push is not required |
+| Container images | Rebuild from Git / local Docker build | Local Docker + containerd (`k8s.io` namespace) | GitLab CI builds locally on node-1; optional registry push is not required |
 
-Retention: `BACKUP_DIR` prunes `.gz` files older than `RETENTION_DAYS` (14 by default).
+Retention: `BACKUP_DIR` prunes `.gz` and `etcd-*.db` files older than `RETENTION_DAYS` (14 by default).
 
 ## Running backups
 
@@ -68,24 +68,38 @@ kubectl -n nexus scale deploy/notification-worker --replicas=1
 
 Note: the chart's data credentials Secret is preserved across upgrades and StatefulSet deletion, so Redis reuses the same password.
 
-## Restore K3s etcd
+## Restore etcd (kubeadm)
 
-On the server node (single node or each server):
+The etcd snapshot is a standard `etcdctl snapshot save` file. Install the `etcd-client`
+package on the control-plane node (`sudo apt-get install -y etcd-client`) to get `etcdctl`.
+On a single-node control plane:
 
 ```bash
-sudo systemctl stop k3s
-sudo k3s server --cluster-reset --cluster-reset-restore-path=/var/lib/rancher/k3s/server/etcd-snapshots/nexus-<UTC>
-sudo systemctl start k3s
+# Stop the control plane static pods (kubelet stops them when its manifest dir is empty)
+sudo mv /etc/kubernetes/manifests /root/kubernetes-manifests.bak
+# Restore into a fresh data directory
+sudo ETCDCTL_API=3 etcdctl snapshot restore /var/backups/nexus/etcd-<UTC>.db \
+  --data-dir=/var/lib/etcd-restore
+sudo mv /var/lib/etcd /var/lib/etcd.bak
+sudo mv /var/lib/etcd-restore /var/lib/etcd
+# Put the static pod manifests back and let kubelet restart the control plane
+sudo mv /root/kubernetes-manifests.bak /etc/kubernetes/manifests
+sudo systemctl restart kubelet
 ```
 
-For a multi-server cluster, restore the snapshot on one server with `--cluster-reset`, then rejoin the other servers. Always verify `kubectl get nodes,pods -A` and application smoke tests afterward.
+Wait for the API server and verify with `kubectl get nodes,pods -A` and the smoke test. For a
+multi-control-plane cluster, restore the same snapshot on one control plane after removing the
+other members (`kubeadm reset`), or restore each member from the same snapshot with its own
+`--initial-advertise-peer-urls` / `--initial-cluster` flags; prefer redeploying from Git for a
+new server with a different IP. Always verify with `kubectl get nodes,pods -A` and application
+smoke tests afterward.
 
 ## Full disaster recovery (new host)
 
-> **Step-by-step new-server guide:** [from-zero-recovery.md](from-zero-recovery.md) walks through every command for provisioning a brand-new server, rebuilding K3s, importing images, deploying the app and observability stack, restoring backups and verifying the result. The summary below is the recovery runbook checklist.
+> **Step-by-step new-server guide:** [from-zero-recovery.md](from-zero-recovery.md) walks through every command for provisioning a brand-new server, rebuilding Kubernetes (kubeadm), importing images, deploying the app and observability stack, restoring backups and verifying the result. The summary below is the recovery runbook checklist.
 
 1. Provision a Linux host with the same prerequisites and Docker/Helm/kubectl.
-2. Install K3s `--cluster-init --secrets-encryption`, persist `vm.max_map_count`.
+2. Install node prerequisites (`scripts/install-kubeadm.sh`, persists `vm.max_map_count`) and bootstrap Kubernetes (`scripts/bootstrap-cluster.sh`).
 3. Clone this repository (from GitHub; see the from-zero guide).
 4. Copy runtime credentials and `/var/backups/nexus` from secure storage.
 5. Build and import images (`scripts/build-images.sh`, `scripts/import-images.sh`).

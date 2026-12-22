@@ -1,15 +1,19 @@
 # Runbook: joining an additional node (node-2)
 
+The cluster is bootstrapped with kubeadm on node-1 (`scripts/bootstrap-cluster.sh`). Additional
+nodes join with `kubeadm join` (wrapped by `scripts/join-node.sh`). This runbook covers firewall
+requirements, the automated join, the web-only SSH tunnel workaround and verification.
+
 ## Firewall requirements
 
-From **node-1** (first server) to **node-2** and between servers:
+Between **node-1** (control plane) and **node-2**:
 
 - TCP `6443` – Kubernetes API server
-- TCP `2379-2380` – embedded etcd peer/client (server joins only)
+- TCP `2379-2380` – etcd peer/client (additional control-plane nodes only)
 - TCP `10250` – kubelet
 - TCP `22` (or the node's SSH port) – SSH for automation from node-1 or CI/admin
 - UDP `8472` – Flannel VXLAN overlay
-- Also allow return traffic; between agents add TCP `10256` (kube-proxy health) if used. ICMP helps MTU diagnosis.
+- Also allow return traffic; add TCP `10256` (kube-proxy health) if used. ICMP helps MTU diagnosis.
 
 On node-2 itself (Ubuntu with ufw active or iptables rules), allow the node-1 IP:
 
@@ -25,22 +29,25 @@ If node-2 is behind a provider firewall/security group, add an inbound rule perm
 Both nodes in the current environment are behind provider-level filtering that only permits
 web ports (TCP 80/443 and DNS 53); host `ufw`/`iptables` are inactive. Provider rules that
 allow all node-to-node traffic remain the preferred fix. When they cannot be changed,
-node-2 can still join as a **worker agent** through an SSH Layer-3 tunnel over TCP 443:
+node-2 can still join as a **worker** through an SSH Layer-3 tunnel over TCP 443:
 
 - Node-2 runs `sshd` on TCP 443 (systemd socket drop-in), so node-1 can reach it.
 - Node-1 runs an `ssh -N -w 0:0` tunnel to node-2 and creates `tun0` with
   `<TUN_NODE1_IP>/30`; node-2's matching `tun0` has `<TUN_NODE2_IP>/30`.
 - Node-2 routes node-1's public IP through `tun0` using policy routing (fwmark `0x1`,
   table `100`) and SNATs traffic leaving `tun0` to `<TUN_NODE2_IP>`. Marks are applied to:
-  - local TCP `6443` to node-1 (K3s agent remotedialer)
+  - local TCP `6443` to node-1 (kubeadm join, kubelet and kube-proxy API traffic)
   - local UDP `8472` to node-1 (Flannel VXLAN)
-  - forwarded TCP `<KUBE_API_CLUSTER_IP>:443` (default service CIDR uses `10.43.0.1`)
-    and TCP `<NODE_1_IP>:6443` so pods on node-2 can reach the Kubernetes API.
+  - forwarded TCP `<KUBE_API_CLUSTER_IP>:443` (kubeadm default service CIDR `10.96.0.0/12`
+    means the `kubernetes` Service is normally `10.96.0.1`) and TCP `<NODE_1_IP>:6443`
+    so pods on node-2 can reach the Kubernetes API.
 - Without the source route/SNAT, tunnel packets leave with node-2's public source address
   and replies are filtered. Without the PREROUTING mark, pods on node-2 time out on the
   Kubernetes API service (operator/kube-state-metrics crash-loop).
 - Node-1 → node-2 pod traffic and node-2 → node-1 pod traffic both traverse VXLAN over
-  this tunnel once node-2 is joined with `--node-ip <TUN_NODE2_IP> --flannel-iface tun0`.
+  this tunnel once node-2 joins with kubelet `--node-ip <TUN_NODE2_IP>`. Flannel selects
+  the interface that holds the node's InternalIP, so it binds `tun0` on node-2 and the
+  public interface on node-1 automatically.
 
 ### 1. Allow SSH on 443 and TUN on node-2
 
@@ -58,7 +65,7 @@ sshd -T | grep -i permittunnel
 ```ini
 # /etc/systemd/system/nexus-ssh-tunnel.service on node-1
 [Unit]
-Description=Nexus K3s SSH tunnel to node-2 over TCP 443
+Description=Nexus SSH tunnel to node-2 over TCP 443
 After=network-online.target
 Wants=network-online.target
 
@@ -88,7 +95,7 @@ while true; do
     ip link set tun0 up
     ip route replace <NODE_1_IP>/32 dev tun0 src <TUN_NODE2_IP> table 100
     ip rule add fwmark 0x1 lookup 100 priority 100 2>/dev/null || true
-    # Locally generated K3s API (remotedialer) and Flannel VXLAN traffic
+    # Locally generated kubeadm/kubelet API and Flannel VXLAN traffic
     iptables -t mangle -C OUTPUT -d <NODE_1_IP>/32 -p tcp --dport 6443 -j MARK --set-mark 0x1 2>/dev/null || \
       iptables -t mangle -A OUTPUT -d <NODE_1_IP>/32 -p tcp --dport 6443 -j MARK --set-mark 0x1
     iptables -t mangle -C OUTPUT -d <NODE_1_IP>/32 -p udp --dport 8472 -j MARK --set-mark 0x1 2>/dev/null || \
@@ -109,35 +116,42 @@ done
 Run it under a systemd service (`nexus-tunnel-net.service`, `After=network-online.target`,
 `ExecStart=/usr/local/sbin/nexus-tunnel-net.sh`, `Restart=always`) and enable it.
 
-Add the tunnel peer name on node-2 so K3s joins through the tunnel:
+### 4. Join node-2 as a worker through the tunnel
+
+On node-1, print the join command (token + CA cert hash):
 
 ```bash
-echo "<TUN_NODE1_IP> node-1" >> /etc/hosts
+sudo kubeadm token create --print-join-command
 ```
 
-### 4. Join node-2 as an agent through the tunnel
+On node-2, install the node prerequisites if not already done, then join using the tunnel IP
+as `NODE_IP`. `join-node.sh` writes a kubelet systemd drop-in with `--node-ip=<TUN_NODE2_IP>`,
+so the node registers with the tunnel address and Flannel runs over `tun0`.
 
 ```bash
 # On node-2
-TOKEN="<NODE_TOKEN>"   # from node-1: cat /var/lib/rancher/k3s/server/node-token
-SERVER_URL=https://node-1:6443 \
+sudo scripts/install-kubeadm.sh
+SERVER_URL=https://<NODE_1_IP>:6443 \
 NODE_IP=<TUN_NODE2_IP> \
-NODE_ROLE=agent \
-FLANNEL_IFACE=tun0 \
-NODE_TOKEN="${TOKEN}" \
+NODE_ROLE=worker \
+NODE_TOKEN="<token>" \
+CA_CERT_HASH="sha256:<ca-cert-hash>" \
 sudo -E scripts/join-node.sh
 ```
 
-### 5. Prevent ServiceLB from taking port 443 on node-2
+### 5. Keep port 443 free on node-2
 
-K3s ServiceLB runs a `svclb-*` DaemonSet with `hostPort` 80/443. On node-2, port 443
-belongs to `sshd`; letting `svclb` schedule there shadows SSH and breaks the tunnel.
-Label nodes explicitly so ServiceLB only binds on node-1 (the public ingress node):
+Traefik is installed by `scripts/install-addons.sh` with `hostPort` 80/443 and a
+`nodeSelector` of `nexus.io/ingress: "true"`. On node-2, port 443 belongs to `sshd`;
+the scheduler must not place Traefik there. Only node-1 carries the label:
 
 ```bash
-kubectl label node node-1 svccontroller.k3s.cattle.io/enablelb=true --overwrite
-kubectl label node node-2 svccontroller.k3s.cattle.io/enablelb=false --overwrite
-kubectl -n kube-system get ds,pods -l app=svclb-traefik-61863d2a -o wide
+kubectl get nodes -L nexus.io/ingress
+# node-1  true
+# node-2  <none>
+# If node-2 was ever labelled, remove it:
+kubectl label node node-2 nexus.io/ingress- 2>/dev/null || true
+kubectl -n kube-system get pods -l app.kubernetes.io/name=traefik -o wide
 ```
 
 ### 6. Load application images on node-2
@@ -162,7 +176,7 @@ Stateless observability workloads (Jaeger, Kibana, OTel Collector, kube-state-me
 Prometheus Operator) can also run on node-2; deleting their pods lets the scheduler place
 them on node-2, which has more free capacity. Stateful pods with local-path PVCs
 (PostgreSQL, Redis, Prometheus, Alertmanager, Grafana, Elasticsearch, Tempo) and the
-Traefik ServiceLB pod stay on node-1. Pods on node-2 reach the Kubernetes API, CoreDNS and
+Traefik ingress pod stay on node-1. Pods on node-2 reach the Kubernetes API, CoreDNS and
 node-1 pods through the tunnel marks described above.
 
 Operational note: the tunnel is a single point of failure for node-2 (if the SSH tunnel or
@@ -172,7 +186,7 @@ ports, or a production overlay (WireGuard/Tailscale) before treating node-2 as H
 ## Verify connectivity for normal (non-tunnelled) setups
 
 ```bash
-for p in 22 6443 2379 2380 10250 8472; do
+for p in 22 6443 10250; do
   timeout 4 bash -c "cat < /dev/null > /dev/tcp/<NODE_2_IP>/$p" 2>/dev/null \
     && echo "$p open" || echo "$p filtered"
 done
@@ -182,47 +196,54 @@ done
 ## Join (automated from node-1)
 
 ```bash
-TOKEN="$(sudo cat /var/lib/rancher/k3s/server/node-token)"
-ssh root@<NODE_2_IP>   # confirm SSH works; prefer keys over password
-# Copy scripts/join-node.sh to node-2 (or run remotely with token env):
+# On node-1: print the join command; copy token and sha256 hash from the output
+sudo kubeadm token create --print-join-command
+
+# On node-2: install prerequisites and join as a worker
+sudo scripts/install-kubeadm.sh
 SERVER_URL=https://<NODE_1_IP>:6443 \
 NODE_IP=<NODE_2_IP> \
-NODE_TOKEN="${TOKEN}" \
+NODE_TOKEN="<token>" \
+CA_CERT_HASH="sha256:<ca-cert-hash>" \
 sudo -E scripts/join-node.sh
 ```
 
-The script installs K3s `v1.37.4+k3s1` as an additional **server** (control-plane/etcd member)
-with `--server`, `--node-name node-2`, `--node-ip`, `--tls-san <NODE_2_IP>`,
-`--write-kubeconfig-mode 644`, `--secrets-encryption`.
+`scripts/join-node.sh` runs `kubeadm join` with `--node-name`, `--cri-socket
+unix:///var/run/containerd/containerd.sock`, and writes the kubelet node IP drop-in when
+`NODE_IP` is set.
 
-### Recommended for a two-node WAN cluster: join as an agent
+### Recommended for a two-node WAN cluster: join as a worker
 
-Two etcd servers do not provide fault tolerance (quorum is 2/2) and cross-provider/WAN etcd
-latency is risky. For a second node used mainly for compute, join it as a **worker agent**
-instead (this is how node-2 is joined in this environment):
+Two etcd members do not provide fault tolerance (quorum is 2/2) and cross-provider/WAN etcd
+latency is risky. For a second node used mainly for compute, join it as a **worker**
+instead (this is how node-2 is joined in this environment). Worker nodes do not run etcd,
+reducing WAN/etcd risk. Promote with a third low-latency control plane before relying on
+control-plane HA.
+
+To add a control-plane/etcd member (`NODE_ROLE=control-plane`, use 3+ control planes):
 
 ```bash
-# Run on node-2 (after connectivity to node-1:6443 is available)
+# On node-1: a certificate key for uploading control-plane certificates
+sudo kubeadm init phase upload-certs --upload-certs
+# Use the printed key with the same token/hash from kubeadm token create --print-join-command
 SERVER_URL=https://<NODE_1_IP>:6443 \
-NODE_IP=<NODE_2_IP> \
-NODE_ROLE=agent \
-NODE_TOKEN="${TOKEN}" \
+NODE_IP=<NODE_3_IP> \
+NODE_ROLE=control-plane \
+NODE_TOKEN="<token>" \
+CA_CERT_HASH="sha256:<ca-cert-hash>" \
+CERTIFICATE_KEY="<certificate-key>" \
 sudo -E scripts/join-node.sh
 ```
 
-Add `FLANNEL_IFACE=tun0` when Flannel runs over a tunnel interface. For an agent join,
-node-2 only needs outbound TCP `6443` to node-1; node-1 must reach node-2 TCP `10250`
-(kubelet) and UDP `8472` (VXLAN). Agent nodes do not run etcd, reducing WAN/etcd risk.
-Promote a third server or add a third low-latency node before relying on control-plane HA.
-
-Alternatively use Ansible:
+Alternatively use Ansible (run from a machine that has this repository checked out at
+`/opt/nexus-platform` on the nodes, or adjust the `chdir` path):
 
 ```bash
 cp ansible/inventory.example.ini ansible/inventory.ini   # edit hosts, use SSH keys
 ansible-playbook -i ansible/inventory.ini ansible/prepare-nodes.yml
 ```
 
-Never commit the node token, kubeconfig, or passwords.
+Never commit the bootstrap token, certificate key, kubeconfig, or passwords.
 
 ## Verify
 
@@ -235,9 +256,10 @@ kubectl get pods -A -o wide
 kubectl get --raw='/readyz?verbose' | tail -5
 ```
 
-Expected: both nodes `Ready` (`node-2` has role `<none>` for an agent join), system pods
-Running, Nexus app deployments have 2 replicas each spread one per node, and the ServiceLB
-DaemonSet only has a pod on node-1 (when node-2's 443 is used by SSH).
+Expected: both nodes `Ready` (`node-2` has role `<none>` for a worker join), system pods
+Running (CoreDNS, kube-proxy, Flannel, Traefik, metrics-server on node-1; Flannel and kube-proxy
+on both nodes), Nexus app deployments have 2 replicas each spread one per node, and Traefik
+only runs on node-1.
 
 Also verify cross-node and node-2 API access after a join:
 
@@ -251,8 +273,10 @@ kubectl -n nexus exec deploy/frontend -- curl -sS --max-time 4 <NODE_2_POD_IP>:8
 1. **Storage**: local-path PVCs remain bound to node-1. For workloads to reschedule, install a
    replicated storage class or use node affinity; PostgreSQL/Redis volumes are not replicated
    automatically.
-2. **TLS SAN**: clients using the new node IP in kubeconfig may need `--tls-san <NODE_2_IP>`
-   (already set in join script).
+2. **API certificate SANs**: kubeadm certificates are issued for the control-plane endpoint
+   (the public IP) and the extra SANs passed at init. If workers should join through a
+   different address (for example a tunnel IP), either route that address through the tunnel
+   (default here) or re-run `kubeadm init` with an additional `--apiserver-cert-extra-sans`.
 3. **Observability**: node-exporter and Fluent Bit DaemonSets automatically schedule on node-2;
    verify `kubectl -n observability get pods -o wide`.
 4. **Scaling/balancing**: replicas 2 with topology spread (default in `deploy-app.sh`) or HPA
@@ -262,20 +286,22 @@ kubectl -n nexus exec deploy/frontend -- curl -sS --max-time 4 <NODE_2_POD_IP>:8
 
 ## Troubleshooting
 
-- `kubectl logs/exec` on node-2 returns `502` / `failed to find Session for client node-2` →
-  node-2's k3s-agent cannot reach the server's advertised API address (remotedialer).
-  Check node-2 policy routing/SNAT and `curl -k https://<NODE_1_PUBLIC_IP>:6443/version`.
+- `kubeadm join` times out or `kubectl logs/exec` on node-2 fails → node-2 cannot reach the
+  API server at the control-plane endpoint. Check the tunnel/policy routing/SNAT and
+  `curl -k https://<NODE_1_IP>:6443/version` from node-2.
 - Pods on node-2 time out reaching `https://kubernetes.default:443`, or
   operator/kube-state-metrics crash-loop → add the `PREROUTING` marks for the Kubernetes API
   ClusterIP and node-1 `6443` and verify SNAT on `tun0`.
-- `ssh` on node-2:443 closes after the join → `svclb-traefik` took hostPort 443. Label node-2
-  `svccontroller.k3s.cattle.io/enablelb=false` and node-1 `...=true`; the DaemonSet selector
-  requires an explicit `true` on at least one node.
+- `ssh` on node-2:443 closes after cluster operations → Traefik took hostPort 443 on node-2.
+  Ensure node-2 does not have `nexus.io/ingress=true` (`kubectl label node node-2 nexus.io/ingress-`).
 - `Waiting for etcd server to become ready` or API timeout → check TCP 2379-2380 and time sync
   (`timedatectl`).
 - Pods on node-2 cannot reach pods on node-1 → check UDP 8472 (Flannel VXLAN) both directions
   and Flannel FDB/routes; over a tunnel verify the OUTPUT mark + SNAT.
-- Node NotReady with `cni plugin not initialized` → verify Flannel interface/iptables and k3s
-  logs (`journalctl -u k3s-agent`).
-- If node-2 is a fresh install that failed partway, remove `/etc/rancher/k3s` and
-  `/var/lib/rancher/k3s` on node-2, then rerun join.
+- Node NotReady with `cni plugin not initialized` → verify Flannel (`kubectl -n kube-flannel get pods -o wide`),
+  `journalctl -u kubelet -n 100`, and that `/etc/cni/net.d/10-flannel.conflist` exists.
+- Kubelet not starting / node does not register → `systemctl status kubelet`, `journalctl -u kubelet -n 100`,
+  `systemctl status containerd`; confirm `SystemdCgroup = true` in `/etc/containerd/config.toml`.
+- If node-2 is a fresh install that failed partway, reset it on node-2 with
+  `sudo kubeadm reset -f && sudo rm -rf /etc/cni/net.d /var/lib/kubelet /etc/kubernetes`,
+  remove the `20-node-ip.conf` drop-in if you want to change the node IP, then rerun the join.

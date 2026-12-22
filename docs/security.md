@@ -64,5 +64,5 @@ Current deployment is HTTP-only on `<ip>.nip.io` because no real domain/certific
 - [ ] Configure Alertmanager receivers and test delivery.
 - [ ] Enable Elasticsearch security and Kibana SSO.
 - [ ] Add image scanning and dependency updates.
-- [ ] Restrict Traefik dashboard/API (disabled by default in K3s).
+- [ ] Restrict Traefik dashboard/API (the dashboard is not enabled in `cluster/traefik-values.yaml`).
 - [ ] Implement network egress policies if required.

@@ -1,0 +1,54 @@
+# Traefik ingress controller values for upstream Kubernetes (kubeadm).
+# Installed into kube-system by scripts/install-addons.sh.
+# The controller binds host ports 80/443 on the public ingress node(s) only,
+# selected with the node label `nexus.io/ingress=true` (set by bootstrap-cluster.sh).
+
+deployment:
+  kind: Deployment
+  replicas: 1
+
+# Only nodes labelled nexus.io/ingress=true receive the ingress controller.
+# This keeps SSH on port 443 working on worker nodes in web-only environments.
+nodeSelector:
+  nexus.io/ingress: "true"
+
+ports:
+  web:
+    port: 8000
+    exposedPort: 80
+    hostPort: 80
+    protocol: TCP
+  websecure:
+    port: 8443
+    exposedPort: 443
+    hostPort: 443
+    protocol: TCP
+
+# No cloud LoadBalancer controller is required: hostPort publishes 80/443 on the
+# ingress node's IP, and the Service stays ClusterIP for internal health checks.
+service:
+  type: ClusterIP
+
+providers:
+  kubernetesIngress:
+    enabled: true
+  kubernetesCRD:
+    enabled: false
+  kubernetesGateway:
+    enabled: false
+
+ingressClass:
+  enabled: true
+  isDefaultClass: true
+
+logs:
+  general:
+    level: INFO
+
+resources:
+  requests:
+    cpu: 25m
+    memory: 64Mi
+  limits:
+    cpu: 250m
+    memory: 256Mi

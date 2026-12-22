@@ -3,7 +3,7 @@
 # Usage: scripts/health-check.sh
 set -euo pipefail
 
-if [[ -z "${KUBECONFIG:-}" && -r /etc/rancher/k3s/k3s.yaml ]]; then export KUBECONFIG=/etc/rancher/k3s/k3s.yaml; fi
+if [[ -z "${KUBECONFIG:-}" && -r /etc/kubernetes/admin.conf ]]; then export KUBECONFIG=/etc/kubernetes/admin.conf; fi
 
 RUNTIME_DIR="${RUNTIME_DIR:-/root/nexus-runtime}"
 [[ -r "${RUNTIME_DIR}/runtime.env" ]] && source "${RUNTIME_DIR}/runtime.env"

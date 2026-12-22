@@ -4,7 +4,7 @@ This guide walks you through rebuilding the entire platform on a **brand-new Ubu
 
 1. Backing up / exporting everything from the old server before deleting it.
 2. Provisioning and hardening the new server.
-3. Installing dependencies and K3s.
+3. Installing dependencies and Kubernetes (kubeadm).
 4. Building and importing images.
 5. Deploying the application and observability stack.
 6. Restoring data and credentials from backups (optional).
@@ -46,13 +46,7 @@ sudo sysctl --system
 sudo swapoff -a
 sudo sed -i '/ swap / s/^/#/' /etc/fstab
 
-# 3. K3s single-node server
-curl -sfL https://get.k3s.io | \
-  INSTALL_K3S_VERSION=v1.37.4+k3s1 \
-  INSTALL_K3S_EXEC="server --cluster-init --node-name node-1 --tls-san <NEW_PUBLIC_IP> --write-kubeconfig-mode 644 --secrets-encryption" \
-  sh -
-
-# 4. Repository + runtime env
+# 3. Repository + runtime env
 sudo git clone git@github.com:yasharrezvani/nexus-platform-github.git /opt/nexus-platform
 cd /opt/nexus-platform
 export PUBLIC_IP="$(curl -4 -s https://ifconfig.me)"
@@ -61,6 +55,10 @@ sudo mkdir -p /root/nexus-runtime && sudo chmod 700 /root/nexus-runtime
 printf 'PUBLIC_IP=%s\nBASE_DOMAIN=%s\n' "$PUBLIC_IP" "$BASE_DOMAIN" \
   | sudo tee /root/nexus-runtime/runtime.env >/dev/null
 sudo chmod 600 /root/nexus-runtime/runtime.env
+
+# 4. Kubernetes (kubeadm) node prerequisites, single-node control plane and add-ons
+sudo scripts/install-kubeadm.sh
+sudo scripts/bootstrap-cluster.sh
 
 # 5. Build + import + deploy
 sudo scripts/build-images.sh
@@ -100,7 +98,7 @@ This creates:
 | --- | --- |
 | `postgres-<UTC>.sql.gz` | PostgreSQL dump: products, stock, orders, reservations |
 | `redis-<UTC>.tar.gz` | Valkey snapshot: streams, pending events, notifications |
-| K3s etcd snapshot in `/var/lib/rancher/k3s/server/etcd-snapshots/` | Kubernetes objects, PVC metadata, Secrets (encrypted at rest by K3s if `--secrets-encryption` was used) |
+| `etcd-<UTC>.db` (created by `backup.sh` on control-plane nodes) | etcd snapshot of all Kubernetes objects, PVC metadata and Secrets |
 
 ### 1.2 Save runtime credentials and secrets separately
 
@@ -195,7 +193,7 @@ Allow inbound:
 
 Allow outbound:
 
-- TCP `80`/`443` (GitHub, Docker Hub, Helm charts, get.k3s.io, get.docker.com).
+- TCP `80`/`443` (GitHub, Docker Hub, Helm charts, pkgs.k8s.io, download.docker.com, get.docker.com).
 - DNS (`53`) and NTP (`123`).
 
 On the host, if you want host firewall rules:
@@ -205,7 +203,7 @@ sudo ufw default deny incoming
 sudo ufw allow 22/tcp
 sudo ufw allow 80/tcp
 sudo ufw allow 443/tcp
-# Optional: allow K3s API only from your admin IP
+# Optional: allow Kubernetes API only from your admin IP
 # sudo ufw allow from <YOUR_ADMIN_IP> to any port 6443 proto tcp
 sudo ufw --force enable
 ```
@@ -243,7 +241,7 @@ curl -fsSL https://raw.githubusercontent.com/helm/helm/main/scripts/get-helm-3 \
 helm version
 ```
 
-`kubectl` is installed automatically by K3s.
+`kubelet`, `kubeadm` and `kubectl` are installed by `scripts/install-kubeadm.sh` (section 5).
 
 ### 3.4 Kernel and swap preparation
 
@@ -266,45 +264,9 @@ free -h
 
 ---
 
-## 4. Install K3s (single-node server)
+## 4. Clone the repository and configure runtime environment
 
-```bash
-curl -sfL https://get.k3s.io | \
-  INSTALL_K3S_VERSION=v1.37.4+k3s1 \
-  INSTALL_K3S_EXEC="server --cluster-init --node-name node-1 --tls-san <NEW_PUBLIC_IP> --write-kubeconfig-mode 644 --secrets-encryption" \
-  sh -
-```
-
-What these options do:
-
-- `--cluster-init` — embedded etcd (allows adding K3s server nodes later).
-- `--node-name node-1` — stable node name used by docs/monitoring.
-- `--tls-san <NEW_PUBLIC_IP>` — puts the public IP in the API server certificate.
-- `--write-kubeconfig-mode 644` — lets the runtime scripts read `/etc/rancher/k3s/k3s.yaml`.
-- `--secrets-encryption` — encrypts Kubernetes Secrets at rest in etcd.
-
-Wait for the node and system pods:
-
-```bash
-kubectl get nodes -o wide
-kubectl get pods -A
-```
-
-Expected: `node-1 Ready`, CoreDNS, Traefik, local-path provisioner, metrics-server and ServiceLB pods Running.
-
-Optional convenience kubeconfig for your shell:
-
-```bash
-sudo mkdir -p /root/.kube
-sudo cp /etc/rancher/k3s/k3s.yaml /root/.kube/config
-sudo chmod 600 /root/.kube/config
-```
-
----
-
-## 5. Clone the repository and configure runtime environment
-
-### 5.1 Add SSH key to GitHub (if cloning over SSH)
+### 4.1 Add SSH key to GitHub (if cloning over SSH)
 
 On the new server generate a key if needed:
 
@@ -337,7 +299,7 @@ You should see a greeting like `Hi <username>! You've successfully authenticated
 
 > Cloning via HTTPS also works: `git clone https://github.com/yasharrezvani/nexus-platform-github.git /opt/nexus-platform` (use a PAT if the repo is private).
 
-### 5.2 Clone
+### 4.2 Clone
 
 ```bash
 sudo git clone git@github.com:yasharrezvani/nexus-platform-github.git /opt/nexus-platform
@@ -346,7 +308,7 @@ sudo chown -R "$(id -u)":"$(id -g)" /opt/nexus-platform 2>/dev/null || true
 ls
 ```
 
-### 5.3 Create runtime env outside Git
+### 4.3 Create runtime env outside Git
 
 `scripts/deploy-app.sh`, `scripts/deploy-observability.sh` and `scripts/health-check.sh` automatically load `/root/nexus-runtime/runtime.env`.
 
@@ -373,9 +335,45 @@ cat /root/nexus-runtime/runtime.env
 
 ---
 
+## 5. Install Kubernetes (kubeadm control plane) and add-ons
+
+The repository's helper scripts install and configure upstream Kubernetes on Ubuntu 24.04:
+
+```bash
+cd /opt/nexus-platform
+sudo scripts/install-kubeadm.sh      # sysctl/modules, swap off, containerd, kubelet, kubeadm, kubectl
+sudo scripts/bootstrap-cluster.sh    # kubeadm init (stacked etcd, node-1) + add-ons
+```
+
+What `bootstrap-cluster.sh` does:
+
+- Runs `kubeadm init` with `--control-plane-endpoint` `<PUBLIC_IP>:6443`, the public IP as a certificate SAN, pod CIDR `10.244.0.0/16`, containerd CRI and the hostname as node name.
+- Copies `/etc/kubernetes/admin.conf` to `/root/.kube/config`.
+- Labels `node-1` with `nexus.io/ingress=true` so Traefik binds host ports 80/443 there.
+- Calls `scripts/install-addons.sh`, which installs:
+  - **Flannel** CNI (pod network),
+  - **local-path-provisioner** (default `local-path` StorageClass),
+  - **metrics-server** (with `--kubelet-insecure-tls` for kubeadm self-signed kubelet certs),
+  - **Traefik** ingress controller via Helm (ClusterIP Service + hostPort 80/443, nodeSelector `nexus.io/ingress=true`).
+
+Wait for the node and system pods:
+
+```bash
+kubectl get nodes -o wide
+kubectl get pods -A
+```
+
+Expected: `node-1 Ready`, CoreDNS, kube-proxy, Flannel, local-path-provisioner, metrics-server and Traefik pods Running.
+
+The kubeconfig is `/etc/kubernetes/admin.conf` (also copied to `/root/.kube/config`). All scripts use `KUBECONFIG` when set and otherwise fall back to `/etc/kubernetes/admin.conf`.
+
+> **Secrets at rest (optional):** kubeadm does not encrypt Secrets in etcd by default. To enable it, configure a kube-apiserver `EncryptionConfiguration` and mount it into the static pod; see the Kubernetes documentation. It is not required for this lab profile.
+
+---
+
 ## 6. Build and import application images
 
-The platform does not require a container registry. Images are built locally with Docker and imported into K3s containerd.
+The platform does not require a container registry. Images are built locally with Docker and imported into the node's containerd.
 
 ```bash
 cd /opt/nexus-platform
@@ -383,10 +381,10 @@ sudo scripts/build-images.sh
 sudo scripts/import-images.sh
 ```
 
-Verify the images are present in K3s containerd:
+Verify the images are present in containerd:
 
 ```bash
-sudo k3s ctr -n k8s.io images ls | grep 'docker.io/nexus\|nexus/'
+sudo ctr -n k8s.io images ls | grep 'docker.io/nexus\|nexus/'
 ```
 
 Expected images:
@@ -533,23 +531,27 @@ For most lab/resume demos, HTTP + nip.io is sufficient.
 
 ---
 
-## 9. Optional: add a second K3s node
+## 9. Optional: add a second Kubernetes node
 
-The platform works on a single node. If you add a second server and your provider firewall allows node-to-node traffic, join it as a **worker agent**:
+The platform works on a single node. If you add a second server and your provider firewall allows node-to-node traffic, join it as a **worker**:
 
 Required ports between nodes: TCP `6443` (API), TCP `10250` (kubelet), UDP `8472` (Flannel VXLAN); optionally TCP `22` for admin. Add TCP `2379-2380` only for a server/etcd member (not recommended with just two nodes).
 
 ```bash
-# On node-2: clone this repo and install prerequisites (Docker not required for an agent),
+# On node-1: print the worker join command (contains the token and CA cert hash)
+sudo kubeadm token create --print-join-command
+
+# On node-2: clone this repo and install prerequisites (Docker not required for a worker),
 # then run the join script. If node-2 reaches GitHub only over HTTPS, clone with HTTPS.
 git clone git@github.com:yasharrezvani/nexus-platform-github.git /opt/nexus-platform
 cd /opt/nexus-platform
+sudo scripts/install-kubeadm.sh
 
-TOKEN="$(ssh root@<NODE_1_IP> 'cat /var/lib/rancher/k3s/server/node-token')"
 SERVER_URL="https://<NODE_1_IP>:6443" \
-NODE_ROLE=agent \
+NODE_ROLE=worker \
 NODE_IP="<NODE_2_IP>" \
-NODE_TOKEN="${TOKEN}" \
+NODE_TOKEN="<token>" \
+CA_CERT_HASH="sha256:<hash>" \
 sudo -E scripts/join-node.sh
 
 # Back on node-1: import locally built images into node-2
@@ -559,7 +561,7 @@ sudo IMPORT_HOSTS="root@<NODE_2_IP>" scripts/import-images.sh
 sudo REPLICAS=2 scripts/deploy-app.sh
 ```
 
-If your provider firewall allows only web ports (TCP 80/443), follow the SSH Layer-3 tunnel procedure and ServiceLB label steps in [docs/runbooks/node-join.md](runbooks/node-join.md). Set `svccontroller.k3s.cattle.io/enablelb=false` on any node whose port 443 is used by SSH. In that web-only setup, both `ssh` and `IMPORT_HOSTS` must use the node-2 SSH alias/port 443 configuration described in the runbook instead of plain `root@<NODE_2_IP>`.
+If your provider firewall allows only web ports (TCP 80/443), follow the SSH Layer-3 tunnel procedure in [docs/runbooks/node-join.md](runbooks/node-join.md). In that web-only setup, pass the tunnel IP as `NODE_IP`; Traefik only schedules on nodes labelled `nexus.io/ingress=true` (node-1 only), so SSH on port 443 keeps working on node-2. Both `ssh` and `IMPORT_HOSTS` must use the node-2 SSH alias/port 443 configuration described in the runbook instead of plain `root@<NODE_2_IP>`.
 
 Finally, drain the scheduler onto node-2 by rolling the stateless deployments so one replica lands on each node:
 
@@ -609,10 +611,10 @@ Copy backups off-host regularly (object storage, another server, or your laptop)
 
 | Problem | Fix |
 | --- | --- |
-| `git clone` hangs / SSH timeout | Provider blocks outbound TCP 22. Configure GitHub SSH over `ssh.github.com:443` (section 5.1) or use HTTPS clone with a PAT |
+| `git clone` hangs / SSH timeout | Provider blocks outbound TCP 22. Configure GitHub SSH over `ssh.github.com:443` (section 4.1) or use HTTPS clone with a PAT |
 | `git clone` permission denied | Add the server's public key to GitHub account/Deploy key (with write access) or use HTTPS |
-| `kubectl` cannot connect | Use `sudo kubectl` or copy `/etc/rancher/k3s/k3s.yaml` to `/root/.kube/config`; scripts default to K3s kubeconfig |
-| `scripts/import-images.sh` fails `k3s binary not found` | Run on the K3s node as root/sudo; `k3s` must be in PATH |
+| `kubectl` cannot connect | Use `sudo kubectl` or copy `/etc/kubernetes/admin.conf` to `/root/.kube/config`; scripts default to `/etc/kubernetes/admin.conf` |
+| `scripts/import-images.sh` fails `containerd ctr binary (ctr) not found` | Run on a Kubernetes node with containerd installed, as root/sudo; `ctr` must be in PATH |
 | `ErrImagePull` / `ImagePullBackOff` | Images not imported into that node's containerd. Re-run `sudo scripts/import-images.sh` (and `IMPORT_HOSTS` for other nodes) |
 | Pods Pending after adding node-2 | Node lacks images, resources or has taints. Run `kubectl describe pod <pod>` and `kubectl top nodes` |
 | Elasticsearch CrashLoopBackOff | Set `vm.max_map_count=262144` and restart Elasticsearch pod |
@@ -621,9 +623,9 @@ Copy backups off-host regularly (object storage, another server, or your laptop)
 | Grafana login fails | Use the **Grafana admin password** from `/root/nexus-runtime/credentials.txt`, not any old basic-auth password. Refresh/clear cookies |
 | Tempo shows 404 at `/` | Expected — Tempo is API-only. Use Jaeger UI or Grafana Explore; check `http://tempo.<domain>/ready` returns 200 |
 | Kibana has no dashboard | Check `observability/efk/kibana-nexus-dashboard.ndjson` was imported: `curl -X POST -H 'kbn-xsrf: true' -F file=@observability/efk/kibana-nexus-dashboard.ndjson 'http://kibana.<domain>/api/saved_objects/_import?overwrite=true'` |
-| Node-2 `kubectl logs/exec` returns 502 | Remotedialer/tunnel issue; check `nexus-ssh-tunnel` on node-1, `nexus-tunnel-net` and `k3s-agent` on node-2, and policy routing per node-join runbook |
+| Node-2 `kubectl logs/exec` or pod-to-API calls fail | Tunnel/kubelet issue; check `nexus-ssh-tunnel` on node-1, `nexus-tunnel-net`, `kubelet` and `containerd` on node-2, and policy routing per node-join runbook |
 | Traefik logs `service not found` | Duplicate ingress for same host; `kubectl -n observability get ingress` should show Grafana/Prometheus/Alertmanager from chart only plus Jaeger/Tempo/Kibana from `observability/ingress/ingress.yaml` |
-| Disk filling up | Prune old backups (`RETENTION_DAYS`), old Elasticsearch indices, and unused containerd images (`k3s crictl rmi --prune`) |
+| Disk filling up | Prune old backups (`RETENTION_DAYS`), old Elasticsearch indices, and unused containerd images (`crictl rmi --prune`) |
 
 More detailed runbooks:
 
@@ -640,7 +642,7 @@ More detailed runbooks:
 | Phase | Approx. time |
 | --- | --- |
 | Provision server + firewall + DNS | 3–5 min |
-| Install packages + Docker + Helm + K3s | 5–10 min |
+| Install packages + Docker + Helm + Kubernetes (kubeadm) | 5–10 min |
 | Clone repo + runtime env | 1–2 min |
 | Build + import images (first build downloads base images/layers) | 5–15 min |
 | Deploy app + restore PostgreSQL (optional) | 3–5 min |

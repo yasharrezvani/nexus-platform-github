@@ -3,13 +3,13 @@
 # All jobs run on a self-hosted GitLab Runner installed on node-1 with the
 # `shell` executor and tag `nexus-local`. No GitLab Container Registry and no
 # Docker-in-Docker are required: the runner builds images with the host Docker
-# daemon, imports them into K3s containerd, and deploys with Helm.
+# daemon, imports them into the node's containerd, and deploys with Helm.
 #
 # Runner host prerequisites:
-#   - docker, k3s, kubectl, helm, bash, curl, jq, openssl, git
-#   - permission to use Docker and K3s containerd (run the runner as root, or
+#   - docker, ctr (containerd), kubectl, helm, bash, curl, jq, openssl, git
+#   - permission to use Docker and containerd (run the runner as root, or
 #     give the runner user Docker access and passwordless sudo for the scripts)
-#   - /etc/rancher/k3s/k3s.yaml readable
+#   - /etc/kubernetes/admin.conf readable (or KUBECONFIG set)
 #   - /root/nexus-runtime/runtime.env with BASE_DOMAIN (created by deploy setup)
 #
 # Optional CI/CD variables:
@@ -115,7 +115,7 @@ test:inventory-api:
     - if: $CI_COMMIT_BRANCH
 
 # ---------------------------------------------------------------------------
-# Build locally and import into K3s containerd
+# Build locally and import them into containerd (k8s.io namespace)
 # ---------------------------------------------------------------------------
 build:images:
   stage: build

@@ -7,7 +7,8 @@ fullnameOverride: ""
 defaultRules:
   create: true
   rules:
-    # k3s runs etcd, controller-manager, scheduler and proxy outside the scrapeable kubeadm layout.
+    # etcd, controller-manager, scheduler and kube-proxy metrics need extra TLS/endpoint
+    # configuration with kubeadm (control-plane certificates); disabled to fit the lab profile.
     etcd: false
     kubeControllerManager: false
     kubeScheduler: false

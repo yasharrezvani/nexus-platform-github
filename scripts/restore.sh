@@ -3,7 +3,7 @@
 # Usage: scripts/restore.sh /var/backups/nexus/postgres-YYYYMMDDTHHMMSSZ.sql.gz
 set -euo pipefail
 
-if [[ -z "${KUBECONFIG:-}" && -r /etc/rancher/k3s/k3s.yaml ]]; then export KUBECONFIG=/etc/rancher/k3s/k3s.yaml; fi
+if [[ -z "${KUBECONFIG:-}" && -r /etc/kubernetes/admin.conf ]]; then export KUBECONFIG=/etc/kubernetes/admin.conf; fi
 
 NAMESPACE="${NAMESPACE:-nexus}"
 DUMP_FILE="${1:-}"

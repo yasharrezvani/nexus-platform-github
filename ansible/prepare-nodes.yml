@@ -1,59 +1,49 @@
 ---
-- name: Prepare and join Nexus Platform Kubernetes nodes
-  hosts: k3s_nodes
+# Prepare Ubuntu nodes with containerd + kubeadm/kubelet/kubectl, initialise the
+# control plane on the first server, and join the remaining nodes as workers.
+# For production HA use 3+ nodes with NODE_ROLE=control-plane (see docs/runbooks/node-join.md).
+- name: Prepare and join Nexus Platform Kubernetes (kubeadm) nodes
+  hosts: k8s_nodes
   become: true
   vars:
-    k3s_version: v1.37.4+k3s1
+    kube_version: v1.37.4
+    kube_minor: "1.37"
+    kube_pkg_version: "1.37.4-1.1"
+    kube_pod_cidr: 10.244.0.0/16
     first_server: 203.0.113.10
+    public_ip: "{{ ansible_host }}"
   tasks:
-    - name: Persist Elasticsearch vm.max_map_count
-      ansible.posix.sysctl:
-        name: vm.max_map_count
-        value: "262144"
-        state: present
-        sysctl_file: /etc/sysctl.d/99-nexus.conf
-        reload: true
+    - name: Install and configure node prerequisites (containerd, kubeadm, kubelet, kubectl)
+      ansible.builtin.command:
+        cmd: scripts/install-kubeadm.sh
+        chdir: /opt/nexus-platform
+        creates: /usr/bin/kubeadm
+      environment:
+        KUBE_MINOR: "{{ kube_minor }}"
+        KUBE_VERSION: "{{ kube_pkg_version }}"
 
-    - name: Check whether K3s is installed
-      ansible.builtin.stat:
-        path: /usr/local/bin/k3s
-      register: k3s_binary
+    - name: Bootstrap the control plane on the first node
+      ansible.builtin.command:
+        cmd: scripts/bootstrap-cluster.sh
+        chdir: /opt/nexus-platform
+        creates: /etc/kubernetes/admin.conf
+      environment:
+        PUBLIC_IP: "{{ hostvars[first_server].ansible_host }}"
+        NODE_IP: "{{ hostvars[first_server].ansible_host }}"
+        NODE_NAME: "{{ first_server }}"
+        KUBE_VERSION: "{{ kube_version }}"
+      when: inventory_hostname == first_server
 
-    - name: Install K3s server on the first node (embedded etcd)
-      ansible.builtin.shell: |
-        set -euo pipefail
-        curl -sfL https://get.k3s.io | INSTALL_K3S_VERSION="{{ k3s_version }}" sh -s - server \
-          --cluster-init \
-          --node-name node-1 \
-          --tls-san {{ inventory_hostname }} \
-          --write-kubeconfig-mode 644 \
-          --secrets-encryption
-      args:
-        creates: /usr/local/bin/k3s
-      when:
-        - not k3s_binary.stat.exists
-        - inventory_hostname == first_server
-
-    - name: Read join token from the first server
-      ansible.builtin.slurp:
-        src: /var/lib/rancher/k3s/server/node-token
-      register: node_token
+    - name: Create the worker join command on the first node
+      ansible.builtin.command:
+        cmd: kubeadm token create --print-join-command
+      register: join_command
+      changed_when: false
       delegate_to: "{{ first_server }}"
       when: inventory_hostname != first_server
 
-    - name: Install K3s server on additional nodes and join the cluster
-      ansible.builtin.shell: |
-        set -euo pipefail
-        curl -sfL https://get.k3s.io | INSTALL_K3S_VERSION="{{ k3s_version }}" sh -s - server \
-          --server https://{{ first_server }}:6443 \
-          --token "{{ node_token.content | b64decode | trim }}" \
-          --node-name "{{ inventory_hostname }}" \
-          --node-ip "{{ ansible_host }}" \
-          --tls-san "{{ ansible_host }}" \
-          --write-kubeconfig-mode 644 \
-          --secrets-encryption
-      args:
-        creates: /usr/local/bin/k3s
-      when:
-        - not k3s_binary.stat.exists
-        - inventory_hostname != first_server
+    - name: Join additional nodes as workers
+      ansible.builtin.command:
+        cmd: "{{ join_command.stdout }} --node-name {{ inventory_hostname }} --cri-socket unix:///var/run/containerd/containerd.sock"
+        creates: /etc/kubernetes/kubelet.conf
+      when: inventory_hostname != first_server
